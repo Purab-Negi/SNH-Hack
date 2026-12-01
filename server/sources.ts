@@ -241,7 +241,7 @@ const CONNECTORS: Record<string, Fetcher> = {
 };
 
 export async function fetchSource(cfg: Pick<SourceConfig, 'kind' | 'params'>): Promise<SourceData> {
-  const fn = CONNECTORS[cfg.kind];
+  const fn = Object.hasOwn(CONNECTORS, cfg.kind) ? CONNECTORS[cfg.kind] : undefined; // never a prototype key like "constructor"
   if (!fn) throw new Error(`Unknown source type “${cfg.kind}”`);
   const r = await fn(cfg.params ?? {});
   return { ...r, fetchedAt: Date.now() };
