@@ -15,8 +15,8 @@ jobs:
     env:
       CONTINUUM_NO_FETCH: '1' # tests never call real data APIs
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
           cache: npm
