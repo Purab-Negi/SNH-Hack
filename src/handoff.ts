@@ -164,7 +164,7 @@ export function timeAgo(ms: number): string {
   return `${Math.round(h / 24)}d ago`;
 }
 
-export function openDevice(opts: { name: string; kind: string; user?: string }): void {
+export function openDevice(opts: { name: string; kind: string }): void {
   const id = `${opts.kind}-${Math.random().toString(36).slice(2, 6)}`;
   const u = new URL(location.href);
   u.search = '';
@@ -172,7 +172,6 @@ export function openDevice(opts: { name: string; kind: string; user?: string }):
   u.searchParams.set('device', id);
   u.searchParams.set('name', opts.name);
   u.searchParams.set('kind', opts.kind);
-  u.searchParams.set('user', opts.user ?? engine.me.user);
   const size =
     opts.kind === 'phone' ? 'width=420,height=860' : opts.kind === 'tablet' ? 'width=860,height=1060' : 'width=1280,height=860';
   window.open(u.toString(), id, size);

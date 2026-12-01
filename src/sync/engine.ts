@@ -12,6 +12,7 @@
  */
 import { Clock } from '../../shared/hlc.ts';
 import {
+  accessOf,
   deepEqual,
   layerOf,
   type ClientMsg,
@@ -20,7 +21,8 @@ import {
   type Layer,
   type Presence,
   type Reg,
-  type Role,
+  type Access,
+  type DeniedReason,
   type ServerMsg,
   type ServerOp,
 } from '../../shared/protocol.ts';
@@ -70,7 +72,8 @@ type EngineEvent =
   /** What other devices changed while this one was away (first catch-up only). */
   | { type: 'away'; ops: ServerOp[]; since: number }
   /** This device was signed out remotely; local state has been erased. */
-  | { type: 'revoked'; by: string };
+  | { type: 'revoked'; by: string }
+  | { type: 'denied'; reason: DeniedReason; message: string };
 
 export class Engine {
   me: Me;
@@ -98,6 +101,8 @@ export class Engine {
   lastVisitAt = 0;
   awayOps: ServerOp[] = [];
   revoked: string | null = null;
+  /** Set when the server refused this connection (signed out, or no access). */
+  denied: { reason: DeniedReason; message: string } | null = null;
   private channel: BroadcastChannel | null = null;
   private tabs = new Map<string, number>();
   private acked = new Set<string>();
@@ -198,11 +203,12 @@ export class Engine {
   sess<T = unknown>(key: string): T | undefined {
     return this.get<T>(this.sp(key));
   }
-  role(user = this.me.user): Role {
-    return this.get<Role>(`acl/${user}`) ?? 'editor';
+  role(user = this.me.user): Access {
+    return accessOf((p) => this.get(p), user);
   }
   canEdit(): boolean {
-    return this.role() !== 'viewer';
+    const r = this.role();
+    return r !== 'viewer' && r !== 'none';
   }
   isOnline(device: string): boolean {
     return this.presence.some((p) => p.device === device);
@@ -282,7 +288,7 @@ export class Engine {
 
   // ---------- lifecycle ----------
   async init(): Promise<void> {
-    this.kv = await openKV(`continuum:${this.me.ws}:${this.me.device}`);
+    this.kv = await openKV(`continuum:${this.me.ws}:${this.me.user}:${this.me.device}`);
     const snap = await this.kv.get<{ lastSeq: number; entries: [string, Reg][] }>('snapshot');
     if (snap) {
       this.lastSeq = snap.lastSeq;
@@ -375,7 +381,7 @@ export class Engine {
   connect(): void {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
-    if (this.sock || this.revoked) return;
+    if (this.sock || this.revoked || this.denied) return;
     if (!this.netEnabled || !navigator.onLine) {
       this.status = 'offline';
       this.emit();
@@ -454,7 +460,16 @@ export class Engine {
       case 'revoked':
         void this.onRevoked(m.by);
         return;
+      case 'denied':
+        // Not signed in (or no access): stop retrying. Local work stays queued until sign-in.
+        this.denied = { reason: m.reason, message: m.message };
+        this.status = 'offline';
+        this.fire({ type: 'denied', reason: m.reason, message: m.message });
+        this.emit();
+        return;
       case 'caughtUp': {
+        // Ops other people's private drafts produced are never sent here, so jump past them.
+        this.lastSeq = Math.max(this.lastSeq, m.seq);
         if (!this.awayReported && this.bootSeq > 0) {
           this.awayReported = true;
           if (this.awayOps.length) this.fire({ type: 'away', ops: this.awayOps, since: this.lastVisitAt });
@@ -547,6 +562,13 @@ export class Engine {
     this.status = 'offline';
     this.fire({ type: 'revoked', by });
     this.emit();
+  }
+
+  /** After signing back in: reconnect and replay whatever was queued meanwhile. */
+  resumeAfterSignIn(): void {
+    this.denied = null;
+    this.retries = 0;
+    this.connect();
   }
 
   /** Sign another device out. It erases its local state the moment it next connects. */

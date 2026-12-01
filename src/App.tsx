@@ -31,7 +31,8 @@ import { gsap, reducedMotion } from './motion.ts';
 import { SyncBackdrop } from './three/SyncBackdrop.tsx';
 import { syncScene } from './three/sceneHandle.ts';
 import { installHistory, peekRedo, peekUndo, redo, undo } from './sync/history.ts';
-import { AwayDigest, RevokedScreen } from './components/Extras.tsx';
+import { AwayDigest, NoAccessScreen, RevokedScreen } from './components/Extras.tsx';
+import { SignIn } from './components/SignIn.tsx';
 import { consumeSharedView, describeView, shareLink } from './features/shareView.ts';
 import type { ServerOp } from '../shared/protocol.ts';
 
@@ -82,6 +83,7 @@ export function App() {
     engine.awayReported && engine.awayOps.length ? { ops: engine.awayOps, since: engine.lastVisitAt } : null,
   );
   const [revokedBy, setRevokedBy] = useState<string | null>(engine.revoked);
+  const [denied, setDenied] = useState(engine.denied);
   const booted = useRef(false);
   const ui = useRef<HTMLDivElement>(null);
   const bootEl = useRef<HTMLDivElement>(null);
@@ -292,6 +294,8 @@ export function App() {
           setAway({ ops: ev.ops, since: ev.since });
         } else if (ev.type === 'revoked') {
           setRevokedBy(ev.by);
+        } else if (ev.type === 'denied') {
+          setDenied({ reason: ev.reason, message: ev.message });
         }
       }),
     [toast],
@@ -369,6 +373,24 @@ export function App() {
 
       {map && <MapHud onClose={() => setMap(false)} />}
       {revokedBy && <RevokedScreen by={revokedBy} />}
+      {!revokedBy && denied && (denied.reason === 'no-access' || denied.reason === 'device-taken') && (
+        <NoAccessScreen message={denied.message} />
+      )}
+      {!revokedBy && denied && (denied.reason === 'signed-out' || denied.reason === 'account-changed') && (
+        <SignIn
+          overlay
+          notice={`${denied.message} ${
+            e.pending.length
+              ? `Your ${e.pending.length} unsynced change${e.pending.length > 1 ? 's are' : ' is'} safe on this device.`
+              : ''
+          }`}
+          onDone={(a) => {
+            if (a.user !== engine.me.user) return location.reload(); // a different person: start fresh as them
+            setDenied(null);
+            engine.resumeAfterSignIn();
+          }}
+        />
+      )}
 
       {!bootDone && (
         <div className="boot-overlay" ref={bootEl}>

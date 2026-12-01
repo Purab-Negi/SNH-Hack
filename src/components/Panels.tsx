@@ -1,8 +1,22 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { gsap, reducedMotion } from '../motion.ts';
-import { Check, GitMerge, History, Laptop, RotateCcw, Smartphone, Tablet, Trash2, Undo2, X } from 'lucide-react';
+import {
+  Check,
+  GitMerge,
+  History,
+  Laptop,
+  LogOut,
+  RotateCcw,
+  Smartphone,
+  Tablet,
+  Trash2,
+  Undo2,
+  UserPlus,
+  X,
+} from 'lucide-react';
 import { useEngine } from '../sync/instance.ts';
-import { layerOf, type Conflict, type Reg, type Role, type ServerOp } from '../../shared/protocol.ts';
+import { LINK_ACL, layerOf, type Conflict, type LinkAccess, type Reg, type Role, type ServerOp } from '../../shared/protocol.ts';
+import { signOutHere } from '../features/signOut.ts';
 import { deviceName, fmtValue, labelForPath, listWidgets } from '../model/dash.ts';
 import { describeSession, openDevice, timeAgo } from '../handoff.ts';
 import { WidgetCard } from './Widgets.tsx';
@@ -335,9 +349,6 @@ function Devices() {
         <button className="btn sm" onClick={() => openDevice({ name: 'Phone', kind: 'phone' })}>
           <Smartphone size={14} /> Open as phone
         </button>
-        <button className="btn sm ghost" onClick={() => openDevice({ name: 'Sam’s laptop', kind: 'laptop', user: 'sam' })}>
-          <Laptop size={14} /> Open as Sam
-        </button>
       </div>
       <div className="boot-info">
         <strong>How this device booted:</strong>{' '}
@@ -556,47 +567,95 @@ function TimeTravel() {
 // ---------------------------------------------------------------- access
 export function AccessPanel() {
   const e = useEngine();
+  const [invite, setInvite] = useState('');
   const users = new Set<string>();
-  for (const k of e.keys('acl/')) users.add(k.split('/')[1]);
+  for (const k of e.keys('acl/')) if (k !== LINK_ACL && e.get(k)) users.add(k.split('/')[1]);
   for (const k of e.keys('sess/')) if (k.endsWith('/user')) users.add(String(e.get(k)));
   const isOwner = e.role() === 'owner';
+  const link = (e.get<LinkAccess>(LINK_ACL) ?? 'editor') as LinkAccess;
+  const LINK_LABEL: Record<LinkAccess, string> = { editor: 'can edit', viewer: 'can view', none: 'no access' };
+  const add = () => {
+    const u = invite.trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9_-]{1,31}$/.test(u)) return;
+    e.set(`acl/${u}`, 'editor');
+    setInvite('');
+  };
   return (
     <Drawer title="Access & devices" onClose={() => e.setSess('panel', null)}>
       <p className="muted small">
         Permissions are part of the state. A change made offline is checked against the permissions in force when it reaches the
         server. If it’s refused, it’s rescued into the author’s drafts.
       </p>
+      <label className="field">
+        <span>Anyone signed in with the link</span>
+        <select value={link} disabled={!isOwner} onChange={(ev) => e.set(LINK_ACL, ev.target.value as LinkAccess)}>
+          <option value="editor">Can edit</option>
+          <option value="viewer">Can view</option>
+          <option value="none">No access (people listed below only)</option>
+        </select>
+      </label>
       <ul className="device-list">
-        {[...users].sort().map((u) => (
-          <li key={u}>
-            <div className="avatar">{u[0]?.toUpperCase()}</div>
-            <div className="grow">
-              <strong>{u}</strong>
-              {u === e.me.user && <span className="tag">you</span>}
-            </div>
-            <select
-              value={e.role(u)}
-              disabled={!isOwner || u === e.me.user}
-              onChange={(ev) => e.set(`acl/${u}`, ev.target.value as Role)}
-            >
-              <option value="owner">Owner</option>
-              <option value="editor">Editor</option>
-              <option value="viewer">Viewer</option>
-            </select>
-          </li>
-        ))}
+        {[...users].sort().map((u) => {
+          const explicit = e.get<Role>(`acl/${u}`);
+          return (
+            <li key={u}>
+              <div className="avatar">{u[0]?.toUpperCase()}</div>
+              <div className="grow">
+                <strong>{u}</strong>
+                {u === e.me.user && <span className="tag">you</span>}
+              </div>
+              <select
+                aria-label={`Access for ${u}`}
+                value={explicit ?? ''}
+                disabled={!isOwner || u === e.me.user}
+                onChange={(ev) => e.set(`acl/${u}`, ev.target.value ? (ev.target.value as Role) : null)}
+              >
+                <option value="owner">Owner</option>
+                <option value="editor">Editor</option>
+                <option value="viewer">Viewer</option>
+                <option value="">Link default ({LINK_LABEL[link]})</option>
+              </select>
+            </li>
+          );
+        })}
       </ul>
+      {isOwner && (
+        <form
+          className="row"
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            add();
+          }}
+        >
+          <label className="field">
+            <input
+              aria-label="Add a person by username"
+              placeholder="Add someone by username"
+              autoCapitalize="none"
+              spellCheck={false}
+              value={invite}
+              onChange={(ev) => setInvite(ev.target.value)}
+            />
+          </label>
+          <button className="btn sm" type="submit" disabled={!invite.trim()}>
+            <UserPlus size={14} /> Add as editor
+          </button>
+        </form>
+      )}
       <h3 className="section-title">This device</h3>
       <div className="kv">
         <span>Device id</span>
         <code>{e.me.device}</code>
         <span>Name</span>
         <code>{e.me.name}</code>
-        <span>User</span>
+        <span>Signed in as</span>
         <code>{e.me.user}</code>
         <span>Workspace</span>
         <code>{e.me.ws}</code>
       </div>
+      <button className="btn ghost" onClick={() => void signOutHere()} style={{ marginTop: 10 }}>
+        <LogOut size={14} /> Sign out of this browser
+      </button>
       <h3 className="section-title">Demo controls</h3>
       <button
         className="btn ghost danger"

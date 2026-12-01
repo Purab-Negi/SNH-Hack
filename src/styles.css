@@ -2603,3 +2603,65 @@ input[type='range'] {
     animation: none;
   }
 }
+
+/* ---------------------------------------------------------------- sign in */
+.signin {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background: radial-gradient(ellipse 60% 50% at 50% 0%, rgba(200, 241, 105, 0.1), transparent 70%), var(--bg);
+}
+.signin.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 96;
+  min-height: 0;
+  background: rgba(6, 6, 5, 0.86);
+  backdrop-filter: blur(10px);
+}
+.signin-card {
+  width: 100%;
+  max-width: 400px;
+  padding: 28px 24px;
+  border-radius: 24px;
+  background: var(--glass-solid);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.signin-card h1 {
+  margin: 4px 0 0;
+  font-family: var(--display);
+  font-size: 24px;
+  letter-spacing: -0.02em;
+}
+.signin-card p {
+  margin: 0;
+  line-height: 1.55;
+}
+.signin-card .seg button {
+  flex: 1;
+}
+.signin-card .btn.primary {
+  justify-content: center;
+  padding: 11px 16px;
+}
+.signin-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-family: var(--display);
+  font-weight: 700;
+}
+.signin-error {
+  min-height: 1.2em;
+  color: var(--err);
+  font-size: 13px;
+}
+.signin-error:empty {
+  min-height: 0;
+}

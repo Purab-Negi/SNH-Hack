@@ -4,12 +4,14 @@
  *  • remote sign-out of a lost device   • shareable view links
  */
 import { useLayoutEffect, useRef } from 'react';
-import { Clock3, GitMerge, ShieldOff, X } from 'lucide-react';
+import { Clock3, GitMerge, LogOut, ShieldOff, X } from 'lucide-react';
 import { engine, useEngine } from '../sync/instance.ts';
 import type { Conflict, ServerOp } from '../../shared/protocol.ts';
 import { timeAgo } from '../handoff.ts';
 import { gsap, reducedMotion } from '../motion.ts';
 import { peersOn, type Peer } from '../features/presence.ts';
+import { deviceKey } from '../sync/account.ts';
+import { signOutHere } from '../features/signOut.ts';
 
 export function PeerChips({ peers }: { peers: Peer[] }) {
   if (!peers.length) return null;
@@ -175,7 +177,7 @@ export function RevokedScreen({ by }: { by: string }) {
     const u = new URL(location.href);
     u.searchParams.set('device', `${engine.me.kind}-${Math.random().toString(36).slice(2, 6)}`);
     try {
-      localStorage.removeItem('continuum.device');
+      localStorage.removeItem(deviceKey(engine.me.user));
     } catch {
       /* ignore */
     }
@@ -195,6 +197,40 @@ export function RevokedScreen({ by }: { by: string }) {
         <button className="btn primary" onClick={fresh}>
           Sign in as a new device
         </button>
+      </div>
+    </div>
+  );
+}
+
+/** The server refused this workspace: no access, or this device id belongs to someone else. */
+export function NoAccessScreen({ message }: { message: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!ref.current || reducedMotion) return;
+    gsap.from(ref.current.querySelector('.revoked-card'), { y: 30, opacity: 0, scale: 0.96, duration: 0.8, ease: 'expo.out' });
+  }, []);
+  const mine = () => {
+    const u = new URL(location.href);
+    u.search = '';
+    u.searchParams.set('ws', engine.me.user);
+    location.href = u.toString();
+  };
+  return (
+    <div className="revoked" ref={ref} role="alertdialog" aria-label="No access">
+      <div className="revoked-card">
+        <div className="revoked-icon">
+          <ShieldOff size={26} />
+        </div>
+        <h2>You can’t open this workspace</h2>
+        <p className="muted">{message}</p>
+        <div className="row wrap" style={{ justifyContent: 'center' }}>
+          <button className="btn primary" onClick={mine}>
+            Open my own workspace
+          </button>
+          <button className="btn ghost" onClick={() => void signOutHere()}>
+            <LogOut size={14} /> Sign out
+          </button>
+        </div>
       </div>
     </div>
   );
