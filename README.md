@@ -57,7 +57,7 @@ Features the problem statement doesn't list, but that a real "resume anywhere" p
 | **Live presence & soft locks**       | Prevents conflicts instead of just resolving them. Cards show who has a widget open, and fields show "Sam is typing here (Laptop)", driven by the synced UI-session layer.                                                                                                                                                                          |
 | **Cross-device undo / redo**         | The undo stack is operational state too. It lives in your synced USER layer: undo on the tablet what you did on the laptop, or after a crash. Typing collapses into one step, and multi-field actions (Apply, Add widget, Restore version) are a single step. Undo detects drift and asks before overwriting someone else's newer change. ⌘Z / ⇧⌘Z. |
 | **Multi-tab sync**                   | The brief mentions switching tabs. Tabs of one device share edits instantly over `BroadcastChannel`, even with no network. An offline tab's edits escape through a sibling tab that is online, and the server dedupes them. Each tab also gets its own clock id, so two tabs can never mint the same op id.                                         |
-| **Remote sign-out of a lost device** | Permissions plus cross-device. Sign a device out from any other device: it is refused by the server, its queued ops are discarded, and on its next connection it erases everything it stored for the workspace.                                                                                                                                     |
+| **Remote sign-out of a lost device** | Permissions plus cross-device. Sign a device out from any other device: its sign-in is revoked, it is refused by the server, its queued ops are discarded, and on its next connection it erases everything it stored for the workspace.                                                                                                             |
 | **Snapshot boot**                    | Scalability. A brand-new device receives one compact snapshot of current state instead of replaying the entire log (e.g. 105 registers instead of 282 ops). Devices that were here before still replay only what they missed, which is what powers the digest.                                                                                      |
 | **Shareable view links**             | Navigation state as a URL. _Share view_ copies a link that opens anyone in the workspace on the same stage, widget and scroll position.                                                                                                                                                                                                             |
 
@@ -138,37 +138,40 @@ npm run dev          # app + sync server on http://localhost:5173
 npm run build && npm start   # production on http://localhost:8787
 ```
 
-Any URL takes `?device=&name=&kind=laptop|tablet|phone&user=`, so one machine can act as several devices. Each one gets its own isolated IndexedDB. The **Inspector → Devices** tab has one-click "Open as tablet / phone / Sam".
+The first screen asks you to **create an account** (username + password). The first person to open a workspace owns it; anyone else signed in with the link can edit by default, and the owner can change that under **Access & devices**.
+
+Any URL takes `?ws=&device=&name=&kind=laptop|tablet|phone`, so one machine can act as several devices of the signed-in person. Each one gets its own isolated IndexedDB. The **Inspector → Devices** tab has one-click "Open as tablet / phone". To act as a second person, use a private window (or another browser) and create a second account.
 
 ### Scripts
 
-| Script                            | What it does                                                                                                             |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `npm run dev`                     | Vite dev server with the sync server attached (one process)                                                              |
-| `npm test`                        | 33 tests: merge, conflicts, permissions, replay, snapshot, SSRF, input validation, clock safety, CSV parsing, formatting |
-| `npm run typecheck`               | `tsc` in strict mode                                                                                                     |
-| `npm run lint`                    | ESLint (TypeScript, React hooks, Fast Refresh rules)                                                                     |
-| `npm run format` / `format:check` | Prettier                                                                                                                 |
-| `npm run check`                   | typecheck + lint + test, the same gate CI runs on every push                                                             |
-| `npm run build` / `npm start`     | Production build, then the production server                                                                             |
+| Script                            | What it does                                                                                                                                                    |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run dev`                     | Vite dev server with the sync server attached (one process)                                                                                                     |
+| `npm test`                        | 41 tests: accounts and sessions, merge, conflicts, permissions, private drafts, replay, snapshot, SSRF, input validation, clock safety, CSV parsing, formatting |
+| `npm run typecheck`               | `tsc` in strict mode                                                                                                                                            |
+| `npm run lint`                    | ESLint (TypeScript, React hooks, Fast Refresh rules)                                                                                                            |
+| `npm run format` / `format:check` | Prettier                                                                                                                                                        |
+| `npm run check`                   | typecheck + lint + test, the same gate CI runs on every push                                                                                                    |
+| `npm run build` / `npm start`     | Production build, then the production server                                                                                                                    |
 
 ### Configuration (production server)
 
-| Variable                    | Default   | Purpose                                          |
-| --------------------------- | --------- | ------------------------------------------------ |
-| `PORT`                      | `8787`    | Port to listen on                                |
-| `CONTINUUM_DATA`            | `./data`  | Where workspace event logs are stored            |
-| `CONTINUUM_ALLOW_RESET`     | off       | Set to `1` to enable `POST /api/reset`           |
-| `CONTINUUM_ALLOWED_ORIGINS` | same host | Extra origins allowed to open the sync WebSocket |
-| `CONTINUUM_NO_FETCH`        | off       | Set to `1` to stop polling real data sources     |
+| Variable                    | Default   | Purpose                                                                                                          |
+| --------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------- |
+| `PORT`                      | `8787`    | Port to listen on                                                                                                |
+| `CONTINUUM_DATA`            | `./data`  | Where workspace event logs are stored                                                                            |
+| `CONTINUUM_ALLOW_RESET`     | off       | Set to `1` to enable `POST /api/reset`                                                                           |
+| `CONTINUUM_ALLOWED_ORIGINS` | same host | Extra origins allowed to open the sync WebSocket                                                                 |
+| `CONTINUUM_NO_FETCH`        | off       | Set to `1` to stop polling real data sources                                                                     |
+| `CONTINUUM_SECURE_COOKIES`  | auto      | Set to `1` to always mark the session cookie `Secure` (it already is behind HTTPS or `X-Forwarded-Proto: https`) |
 
 ### Project structure
 
 ```
 shared/      protocol types, hybrid logical clock, 3-way merge (used by client and server)
-server/      sync sequencer + event log (sync.ts), data connectors (sources.ts),
-             input validation (validate.ts), production server (main.ts)
-src/sync/    client engine: optimistic view, IndexedDB outbox, multi-tab, undo history
+server/      sync sequencer + event log (sync.ts), accounts + sessions (auth.ts),
+             data connectors (sources.ts), input validation (validate.ts), production server (main.ts)
+src/sync/    client engine: optimistic view, IndexedDB outbox, multi-tab, undo history, signed-in account
 src/model/   pure domain logic: widgets, series, formatting, CSV import
 src/features/ presence and shareable view links
 src/components/ React UI (components only)
@@ -181,19 +184,25 @@ tests/       node:test suites
 - **Input validation:** every WebSocket frame is parsed and validated at runtime (shape, id formats, path namespace, size). Malformed frames are dropped, and a handler error can't crash the server.
 - **Limits:** 2 MB frames, 1 MB per change, 500 changes per message, and a per-connection rate limit.
 - **Cross-site WebSocket hijacking:** browser connections are only accepted from the same host (or `CONTINUUM_ALLOWED_ORIGINS`).
-- **Authorization:** role checks (owner, editor, viewer) on every op, including replayed offline queues; devices can only write their own session, and people only their own drafts; signed-out devices are refused.
+- **Authentication:** username + password accounts. Passwords are hashed with scrypt and a per-account salt. Sessions are random 256-bit tokens in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` over HTTPS); the server stores only their SHA-256, so a leaked sessions file contains no usable tokens. Sign-in is throttled per username and per address, and unknown usernames take as long as wrong passwords. Sessions last 30 days and are revoked server-side on sign-out.
+- **Identity comes from the session**, never from the client: the sync socket refuses to open without a valid session, and a device can't claim to be another account. A device id, once used by one account, can't be taken over by another.
+- **Authorization:** role checks (owner, editor, viewer) on every op, including replayed offline queues. Owners set what "anyone signed in with the link" gets (edit, view, or no access) and per-person roles; devices can only write their own session, and people only their own drafts.
+- **Private drafts:** a person's unsaved work (`user/<name>/…`) is only ever sent to that person, in snapshots, catch-up and live updates.
+- **Remote sign-out** ends the sign-in that device was using, not just its access to one workspace.
+- **CSRF:** besides `SameSite=Lax`, every state-changing API request must come from the app's own origin.
 - **SSRF:** "Any JSON API" blocks private, loopback, link-local and metadata addresses and refuses redirects.
 - **HTTP headers:** Content-Security-Policy, `nosniff`, Referrer-Policy, Permissions-Policy and COOP on the production server.
 - **Clock safety:** a timestamp more than 2 minutes in the future is re-stamped with server time, so a broken or malicious clock can't win every conflict or drag other devices' clocks forward.
 - **Conflict records are server-owned:** clients can only mark an existing conflict resolved; its contents always come from the server's copy.
 - **Destructive endpoint:** `/api/reset` is disabled in production unless explicitly enabled.
-- **Not done yet: user authentication.** Identities are demo identities chosen by URL, so roles are enforced for whoever a client _says_ it is, and anyone can claim to be anyone. Add OAuth/OIDC with signed device tokens before real use.
+- **Offline sign-in:** a device that has signed in before boots offline from its cached account and keeps queueing changes; the server checks the real session the moment it reconnects. If the session has ended, the app asks you to sign in again and then syncs what was queued.
+- **Not done yet:** email verification, password reset and OAuth sign-in (e.g. Google/GitHub). Accounts live in a JSON file, fine for one server; a database would replace it at scale.
 
 ---
 
 ## 3-minute demo script
 
-1. **Open** `http://localhost:5173/?device=laptop-a&name=Laptop%20A`. Go to _Build dashboard_, click **Revenue**, and change the title in the editor. Don't apply. Leave the caret mid-word.
+1. **Open** `http://localhost:5173/?device=laptop-a&name=Laptop%20A` and create an account. Go to _Build dashboard_, click **Revenue**, and change the title in the editor. Don't apply. Leave the caret mid-word.
 2. **Lose the network**: click **Go offline** (or **Crash tab**).
 3. **Open Tablet B** (Inspector → Devices → _Open as tablet_). It opens on the same stage, with the same widget selected, the same unsaved draft, and the caret flashing at the same character. The layout is different (bottom-sheet editor) because restoration is semantic.
 4. **Concurrent edits**: on the tablet, change the dashboard title by adding a word at the _start_ and set _Orders_ width to 2/4. On the offline laptop, add a word at the _end_ of the title, set _Orders_ to Full, and delete _Failed payments_. Then edit _Failed payments_ on the tablet.
@@ -201,7 +210,7 @@ tests/       node:test suites
    - the title is **auto-merged** (both words kept),
    - an _Orders width_ conflict: the later edit is in effect, the other is kept with "Use Laptop A's",
    - **edit vs delete** on _Failed payments_, with "Restore with edits".
-6. **Permissions**: open as Sam, take Sam offline and edit something. As Ava, set Sam to _Viewer_. Bring Sam online: the edit is refused and **rescued** into Sam's drafts.
+6. **Permissions**: in a private window, create a second account (say _sam_) and open the same workspace. Take Sam offline and edit something. In your own window, set Sam to _Viewer_ under **Access & devices**. Bring Sam online: the edit is refused and **rescued** into Sam's drafts.
 7. **Crash**: start the _Add widget_ dialog, type half a title, and hit **Crash tab**. The dialog comes back with the text and caret.
 8. **Time travel**: Inspector → _Time travel_. Scrub through every change and restore any version.
 9. **Sync map**: click _Sync map_, then type on the tablet. Watch each edit fly from the tablet through the core to the laptop.
