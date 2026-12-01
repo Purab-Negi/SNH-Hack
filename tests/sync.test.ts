@@ -87,6 +87,7 @@ test('editing a widget another device deleted raises a structural conflict', () 
 
 test('offline edits are re-checked against current permissions', () => {
   const w = new Workspace('t5', tmp(), 'sample');
+  w.admit('ava', () => true); // ava signs in first and owns it
   const owner = device('laptop', 'ava');
   const sam = device('sam-laptop', 'sam');
   const seen = w.seq;
@@ -124,6 +125,7 @@ test('state is rebuilt identically from the on-disk event log', () => {
 
 test('remote sign-out: only the owner or the device’s own user may revoke, and queued ops are refused', () => {
   const w = new Workspace('t8', tmp(), 'sample');
+  w.admit('ava', () => true); // ava signs in first and owns it
   const ava = device('ava-laptop', 'ava');
   const avaPhone = device('ava-phone', 'ava');
   const sam = device('sam-laptop', 'sam');
@@ -145,8 +147,12 @@ test('a fresh device boots from one snapshot instead of the whole log', async ()
   const http = await import('node:http');
   const { WebSocket } = await import('ws');
   const { attachSync, getWorkspace } = await import('../server/sync.ts');
+  const { AuthStore } = await import('../server/auth.ts');
+  const auth = new AuthStore(tmp());
+  const signup = await auth.signup('ava', 'Ava', 'correct horse battery');
+  assert.ok(signup.ok);
   const server = http.createServer();
-  attachSync(server);
+  attachSync(server, { auth });
   await new Promise<void>((r) => server.listen(0, r));
   const port = (server.address() as { port: number }).port;
   const ws = getWorkspace('snaptest');
@@ -154,7 +160,9 @@ test('a fresh device boots from one snapshot instead of the whole log', async ()
   const A = device('seed-dev');
   for (let i = 0; i < 50; i++) ws.submit(A('doc/title', `v${i}`, ws.seq));
 
-  const sock = new WebSocket(`ws://127.0.0.1:${port}/sync`);
+  const sock = new WebSocket(`ws://127.0.0.1:${port}/sync`, {
+    headers: { cookie: `continuum_sid=${signup.ok ? signup.sid : ''}` },
+  });
   const msgs: { t: string; entries?: unknown[]; ops?: unknown[]; logOps?: number }[] = [];
   await new Promise<void>((resolve) => {
     sock.on('open', () =>
@@ -248,6 +256,7 @@ test('clocks ignore far-future timestamps and never overflow their counter width
 
 test('clients can resolve conflicts but not forge or corrupt them', () => {
   const w = new Workspace('t-conf', tmp(), 'sample');
+  w.admit('ava', () => true); // ava signs in first and owns it
   const A = device('laptop');
   const B = device('tablet');
   const seen = w.seq;

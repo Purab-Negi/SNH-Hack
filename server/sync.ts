@@ -13,16 +13,20 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { Clock, isFromFuture } from '../shared/hlc.ts';
 import { INTERVAL_MS, fetchSource, previewSource } from './sources.ts';
 import { LIMITS, isAllowedOrigin, parseClientMsg, rateLimiter } from './validate.ts';
+import { AuthStore, clientIp, readJsonBody, sendJson, sessionCookie, sessionId, type SignedIn } from './auth.ts';
 import {
+  LINK_ACL,
+  accessOf,
   deepEqual,
   layerOf,
+  type Access,
+  type DeniedReason,
   merge3,
   type ClientOp,
   type Conflict,
   type Party,
   type Presence,
   type Reg,
-  type Role,
   type ServerMsg,
   type SourceConfig,
   type SourceData,
@@ -38,6 +42,20 @@ const isConflict = (v: unknown): v is Conflict =>
   !!v && typeof v === 'object' && typeof (v as Conflict).id === 'string' && typeof (v as Conflict).path === 'string';
 
 const DATA_DIR = process.env.CONTINUUM_DATA ?? path.resolve(process.cwd(), 'data');
+
+let defaultAuth: AuthStore | null = null;
+/** The account store for this server (accounts are global, not per workspace). */
+export function getAuth(): AuthStore {
+  return (defaultAuth ??= new AuthStore(path.join(DATA_DIR, 'accounts')));
+}
+
+/**
+ * Read-side privacy: a person's unsaved work (user/<name>/…) is only ever sent to that person.
+ * Everything else is shared with every member of the workspace.
+ */
+export function visibleTo(p: string, user: string): boolean {
+  return !p.startsWith('user/') || p.startsWith(`user/${user}/`);
+}
 
 // Dev-server restarts re-import this module; stop the previous instance's pollers so
 // there is only ever one writer per workspace log.
@@ -141,8 +159,6 @@ export class Workspace {
   private seed(): void {
     if (this.seedKind === 'live') return this.seedLive();
     this.sys('doc/title', 'Q4 Growth Dashboard');
-    this.sys('acl/ava', 'owner');
-    this.sys('acl/sam', 'editor');
     const widgets: [string, string, string, string, string, number][] = [
       ['rev', 'Revenue', 'kpi', 'revenue', 'indigo', 1],
       ['ord', 'Orders', 'kpi', 'orders', 'teal', 1],
@@ -166,8 +182,6 @@ export class Workspace {
   /** Default workspace: a dashboard wired to real, public, keyless data sources. */
   private seedLive(): void {
     this.sys('doc/title', 'Market & Product Pulse');
-    this.sys('acl/ava', 'owner');
-    this.sys('acl/sam', 'editor');
     const sources: [string, SourceConfig['kind'], string, Record<string, string>, SourceConfig['interval']][] = [
       ['btc', 'crypto', 'Bitcoin price', { coin: 'bitcoin', days: '90' }, '1h'],
       ['eth', 'crypto', 'Ethereum price', { coin: 'ethereum', days: '90' }, '1h'],
@@ -272,13 +286,30 @@ export class Workspace {
     return next;
   }
 
-  role(user: string): Role {
-    return (this.state.get(`acl/${user}`)?.value as Role | undefined) ?? 'editor';
+  role(user: string): Access {
+    return accessOf((p) => this.state.get(p)?.value, user);
+  }
+
+  /**
+   * A signed-in person opens this workspace. If it has no owner with a real account yet (new, or
+   * created before accounts existed), they claim it: they become owner and leftover demo
+   * identities are removed from the access list. Returns their access and any ops written.
+   */
+  admit(user: string, isAccount: (u: string) => boolean): { access: Access; out: ServerOp[] } {
+    const out: ServerOp[] = [];
+    const acl = [...this.state].filter(([k, r]) => k.startsWith('acl/') && k !== LINK_ACL && r.value);
+    const hasOwner = acl.some(([k, r]) => r.value === 'owner' && isAccount(k.slice(4)));
+    if (!hasOwner) {
+      for (const [k] of acl) if (!isAccount(k.slice(4))) out.push(this.sys(k, null));
+      out.push(this.sys(`acl/${user}`, 'owner'));
+    }
+    return { access: this.role(user), out };
   }
 
   /** Permissions are part of state too, and are enforced on replay of offline queues. */
   private check(op: ClientOp): string | null {
     const role = this.role(op.user);
+    if (role === 'none') return 'No access to this workspace';
     const [head, owner] = op.path.split('/');
     switch (layerOf(op.path)) {
       case 'doc':
@@ -288,7 +319,14 @@ export class Workspace {
       case 'session':
         return owner === op.device ? null : 'Cannot write another device’s session';
       case 'system':
-        if (head === 'acl') return role === 'owner' ? null : 'Only the owner can change access';
+        if (head === 'acl') {
+          if (role !== 'owner') return 'Only the owner can change access';
+          if (op.path === LINK_ACL)
+            return ['editor', 'viewer', 'none'].includes(op.value as string) ? null : 'Invalid link access';
+          if (op.value !== null && !['owner', 'editor', 'viewer'].includes(op.value as string)) return 'Invalid role';
+          if (owner === op.user && op.value !== 'owner') return 'You can’t remove your own ownership';
+          return null;
+        }
         if (head === 'conf') {
           if (role === 'viewer') return `${op.user} has view-only access`;
           const v = op.value as Partial<Conflict> | null;
@@ -530,8 +568,22 @@ function send(sock: WebSocket, msg: ServerMsg): void {
 }
 
 function broadcast(w: Workspace, msg: ServerMsg): void {
+  if (msg.t === 'ops') {
+    for (const c of w.clients) {
+      if (!c.info) continue;
+      const user = c.info.user;
+      const ops = msg.ops.filter((o) => visibleTo(o.path, user));
+      if (ops.length) send(c.sock, { t: 'ops', ops });
+    }
+    return;
+  }
   const data = JSON.stringify(msg);
   for (const c of w.clients) if (c.info && c.sock.readyState === c.sock.OPEN) c.sock.send(data);
+}
+
+function deny(sock: WebSocket, reason: DeniedReason, message: string): void {
+  send(sock, { t: 'denied', reason, message });
+  sock.close(reason === 'signed-out' || reason === 'account-changed' ? 4401 : 4403, reason);
 }
 
 /** Server settings the production entry point can tighten. */
@@ -540,8 +592,9 @@ export const serverConfig = {
   allowReset: true,
 };
 
-export function attachSync(server: Server): void {
+export function attachSync(server: Server, opts: { auth?: AuthStore } = {}): void {
   const wss = new WebSocketServer({ noServer: true, maxPayload: LIMITS.maxPayload });
+  const auth = opts.auth ?? getAuth();
 
   server.on('upgrade', (req, socket, head) => {
     if (!req.url?.startsWith('/sync')) return; // leave Vite HMR alone
@@ -550,8 +603,12 @@ export function attachSync(server: Server): void {
       socket.destroy();
       return;
     }
+    const sid = sessionId(req);
     wss.handleUpgrade(req, socket, head, (sock) => {
       const client: Client = { sock };
+      // Identity comes from the session cookie, never from what the client says about itself.
+      const who: SignedIn | null = auth.session(sid);
+      if (!who) return deny(sock, 'signed-out', 'Sign in to sync this workspace.');
       let w: Workspace | null = null;
       const allow = rateLimiter();
 
@@ -571,9 +628,22 @@ export function attachSync(server: Server): void {
       });
 
       const handle = (msg: NonNullable<ReturnType<typeof parseClientMsg>>) => {
+        // A session can end while a socket is open (signed out elsewhere, or remotely).
+        if (!auth.session(who.sid)) return deny(sock, 'signed-out', 'You were signed out. Sign in again to sync.');
         if (msg.t === 'hello') {
-          w = getWorkspace(msg.ws);
-          client.info = { device: msg.device, user: msg.user, name: msg.name, kind: msg.kind, since: Date.now() };
+          if (msg.user !== who.user)
+            return deny(sock, 'account-changed', `This device is signed in as ${who.user}. Reload to continue as them.`);
+          const target = getWorkspace(msg.ws);
+          const deviceUser = target.state.get(`sess/${msg.device}/user`)?.value;
+          if (deviceUser && deviceUser !== who.user)
+            return deny(sock, 'device-taken', 'This device id belongs to another account.');
+          const admitted = target.admit(who.user, (u) => auth.exists(u));
+          if (admitted.out.length) broadcast(target, { t: 'ops', ops: admitted.out });
+          if (admitted.access === 'none')
+            return deny(sock, 'no-access', 'You don’t have access to this workspace. Ask its owner to add you.');
+          w = target;
+          auth.bindDevice(who.sid, msg.device);
+          client.info = { device: msg.device, user: who.user, name: msg.name, kind: msg.kind, since: Date.now() };
           if (w.isRevoked(msg.device)) {
             const by = w.state.get(`revoked/${msg.device}`)?.value as { by?: string } | undefined;
             send(sock, { t: 'revoked', by: by?.by ?? 'another device' });
@@ -585,9 +655,11 @@ export function attachSync(server: Server): void {
           send(sock, { t: 'welcome', seq: w.seq, reset });
           if (reset || msg.lastSeq === 0) {
             // Fresh device: one compact snapshot instead of replaying every op ever made.
-            send(sock, { t: 'snapshot', seq: w.seq, entries: [...w.state], logOps: w.seq });
+            const entries = [...w.state].filter(([p]) => visibleTo(p, who.user));
+            send(sock, { t: 'snapshot', seq: w.seq, entries, logOps: w.seq });
           } else {
-            for (let i = msg.lastSeq; i < w.ops.length; i += 500) send(sock, { t: 'ops', ops: w.ops.slice(i, i + 500) });
+            const missed = w.ops.slice(msg.lastSeq).filter((o) => visibleTo(o.path, who.user));
+            for (let i = 0; i < missed.length; i += 500) send(sock, { t: 'ops', ops: missed.slice(i, i + 500) });
           }
           send(sock, { t: 'caughtUp', seq: w.seq });
           broadcast(w, { t: 'presence', devices: w.presence() });
@@ -611,6 +683,7 @@ export function attachSync(server: Server): void {
           for (const o of out) {
             if (!o.path.startsWith('revoked/') || !o.value) continue;
             const target = o.path.split('/')[1];
+            auth.revokeDevice(target); // its sign-in stops working too, not just this workspace
             for (const c of w.clients) {
               if (c.info?.device !== target) continue;
               send(c.sock, { t: 'revoked', by: (o.value as { by?: string }).by ?? 'another device' });
@@ -630,49 +703,109 @@ export function attachSync(server: Server): void {
   });
 }
 
-function json(res: ServerResponse, code: number, body: unknown): void {
-  res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-  res.end(JSON.stringify(body));
+const json = sendJson;
+
+/** A workspace that already exists (loaded, or on disk). Never creates one. */
+function existingWorkspace(id: string): Workspace | null {
+  if (!/^[a-zA-Z0-9_-]{1,40}$/.test(id)) return null;
+  if (workspaces.has(id) || fs.existsSync(path.join(DATA_DIR, `${id}.jsonl`))) return getWorkspace(id);
+  return null;
+}
+
+/** Sign-up, sign-in, sign-out and "who am I". */
+async function handleAuth(route: string, req: IncomingMessage, res: ServerResponse, auth: AuthStore): Promise<void> {
+  if (route === '/api/auth/me' && req.method === 'GET') {
+    const who = auth.session(sessionId(req));
+    return who ? json(res, 200, { user: who.user, name: who.name }) : json(res, 401, { error: 'Not signed in' });
+  }
+  if (route === '/api/auth/logout' && req.method === 'POST') {
+    auth.logout(sessionId(req));
+    return json(res, 200, { ok: true }, { 'set-cookie': sessionCookie(req, null) });
+  }
+  if ((route === '/api/auth/login' || route === '/api/auth/signup') && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    if (!body) return json(res, 400, { error: 'Bad request' });
+    const r =
+      route === '/api/auth/signup'
+        ? await auth.signup(body.username, body.name, body.password, clientIp(req))
+        : await auth.login(body.username, body.password, clientIp(req));
+    if (!r.ok) return json(res, r.status, { error: r.error });
+    return json(
+      res,
+      route === '/api/auth/signup' ? 201 : 200,
+      { user: r.account.id, name: r.account.name },
+      { 'set-cookie': sessionCookie(req, r.sid) },
+    );
+  }
+  json(res, 404, { error: 'not found' });
 }
 
 /** REST endpoints. Returns false when the request is not an API call. */
-export function handleApi(req: IncomingMessage, res: ServerResponse): boolean {
+export function handleApi(req: IncomingMessage, res: ServerResponse, auth: AuthStore = getAuth()): boolean {
   const url = new URL(req.url ?? '/', 'http://local');
   if (!url.pathname.startsWith('/api/')) return false;
-  const w = getWorkspace(url.searchParams.get('ws') ?? 'demo');
-  if (url.pathname === '/api/log' && req.method === 'GET') json(res, 200, w.ops);
-  else if (url.pathname === '/api/health') json(res, 200, { ok: true, seq: w.seq, devices: w.presence().length });
-  else if (url.pathname === '/api/reset' && req.method === 'POST') {
-    if (serverConfig.allowReset) {
-      w.reset();
-      json(res, 200, { ok: true, seq: w.seq });
-    } else {
-      json(res, 403, { error: 'Reset is disabled on this server' });
-    }
-  } else if (url.pathname === '/api/refresh' && req.method === 'POST') {
-    void w.refresh(url.searchParams.get('id') ?? '').then((d) => json(res, d ? 200 : 404, d ?? { error: 'unknown source' }));
-  } else if (url.pathname === '/api/preview' && req.method === 'POST') {
-    // Live preview for the connect wizard: fetch without saving anything.
-    let body = '';
-    req.on('data', (c: Buffer) => {
-      body += c;
-      if (body.length > 20_000) req.destroy();
+  // Cookies ride along on cross-site requests; refuse state changes that a browser didn't send from this site.
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !isAllowedOrigin(req)) {
+    json(res, 403, { error: 'Cross-site request refused' });
+    return true;
+  }
+  if (url.pathname.startsWith('/api/auth/')) {
+    handleAuth(url.pathname, req, res, auth).catch((err: unknown) => {
+      console.error('[auth]', err);
+      if (!res.headersSent) json(res, 500, { error: 'Server error' });
     });
-    req.on('end', () => {
-      let cfg: Pick<SourceConfig, 'kind' | 'params'>;
-      try {
-        cfg = JSON.parse(body);
-      } catch {
-        return json(res, 400, { error: 'Bad request' });
-      }
+    return true;
+  }
+  const wsId = url.searchParams.get('ws') ?? 'demo';
+  if (url.pathname === '/api/health') {
+    const w = workspaces.get(wsId); // health checks never create workspaces
+    json(res, 200, { ok: true, seq: w?.seq ?? 0, devices: w?.presence().length ?? 0 });
+    return true;
+  }
+
+  const who = auth.session(sessionId(req));
+  if (!who) {
+    json(res, 401, { error: 'Sign in first' });
+    return true;
+  }
+
+  if (url.pathname === '/api/preview' && req.method === 'POST') {
+    // Live preview for the connect wizard: fetch without saving anything.
+    void readJsonBody(req, 20_000).then((cfg) => {
       if (!cfg || typeof cfg.kind !== 'string' || (cfg.params != null && typeof cfg.params !== 'object')) {
         return json(res, 400, { error: 'Bad request' });
       }
-      previewSource(cfg).then(
+      previewSource(cfg as Pick<SourceConfig, 'kind' | 'params'>).then(
         (d) => json(res, 200, d),
         (err: unknown) => json(res, 422, { error: err instanceof Error ? err.message : String(err) }),
       );
     });
+    return true;
+  }
+
+  const w = existingWorkspace(wsId);
+  const access = w?.role(who.user) ?? 'none';
+  if (!w || access === 'none') {
+    json(res, 404, { error: 'No such workspace, or no access' });
+    return true;
+  }
+  if (url.pathname === '/api/log' && req.method === 'GET') {
+    json(
+      res,
+      200,
+      w.ops.filter((o) => visibleTo(o.path, who.user)),
+    );
+  } else if (url.pathname === '/api/reset' && req.method === 'POST') {
+    if (!serverConfig.allowReset) json(res, 403, { error: 'Reset is disabled on this server' });
+    else if (access !== 'owner') json(res, 403, { error: 'Only the owner can reset a workspace' });
+    else {
+      w.reset();
+      w.admit(who.user, (u) => auth.exists(u)); // the person who reset it keeps it
+      json(res, 200, { ok: true, seq: w.seq });
+    }
+  } else if (url.pathname === '/api/refresh' && req.method === 'POST') {
+    if (access === 'viewer') json(res, 403, { error: 'View-only access' });
+    else void w.refresh(url.searchParams.get('id') ?? '').then((d) => json(res, d ? 200 : 404, d ?? { error: 'unknown source' }));
   } else json(res, 404, { error: 'not found' });
   return true;
 }

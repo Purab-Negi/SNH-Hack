@@ -17,6 +17,18 @@
  */
 
 export type Role = 'owner' | 'editor' | 'viewer';
+/** What a signed-in person gets in a workspace: an explicit role, or what "anyone with the link" gets. */
+export type Access = Role | 'none';
+export type LinkAccess = 'editor' | 'viewer' | 'none';
+/** acl/_link: the role for signed-in people without an explicit one (usernames can't start with "_"). */
+export const LINK_ACL = 'acl/_link';
+
+export function accessOf(get: (path: string) => unknown, user: string): Access {
+  const r = get(`acl/${user}`);
+  if (r === 'owner' || r === 'editor' || r === 'viewer') return r;
+  const link = get(LINK_ACL);
+  return link === 'viewer' || link === 'none' ? link : 'editor';
+}
 export type Layer = 'doc' | 'user' | 'session' | 'system';
 
 export interface ClientOp {
@@ -134,7 +146,11 @@ export type ServerMsg =
   /** Compact boot for a fresh device: the current state instead of the whole log. */
   | { t: 'snapshot'; seq: number; entries: [string, Reg][]; logOps: number }
   /** This device was signed out from another device. */
-  | { t: 'revoked'; by: string };
+  | { t: 'revoked'; by: string }
+  /** The connection was refused: not signed in, or no access to this workspace. */
+  | { t: 'denied'; reason: DeniedReason; message: string };
+
+export type DeniedReason = 'signed-out' | 'account-changed' | 'no-access' | 'device-taken';
 
 export function layerOf(path: string): Layer {
   if (path.startsWith('doc/') || path.startsWith('w/')) return 'doc';
