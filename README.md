@@ -10,15 +10,15 @@ The demo app is a dashboard builder (connect data → build → publish). The sy
 
 ## What makes it different
 
-| Typical "state sync"                       | Continuum                                                                                                                                                                                                                                                                              |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Saves the document on a timer or on "Save" | Every keystroke is an **operation** in an append-only event log. There is no save button to forget.                                                                                                                                                                                    |
-| Restores data                              | Restores **work in progress**: unsaved drafts, half-filled forms, wizard step, open modal, selection, scroll anchor, caret.                                                                                                                                                            |
-| Pixel scroll restoration                   | **Semantic restoration**: "widget X was at the top, caret at char 19 of the title". This rebuilds correctly on a phone, tablet or laptop with different layouts.                                                                                                                       |
-| Last write silently wins                   | **Three-tier conflict handling**: (1) different parts of the same text are merged automatically, (2) true clashes are resolved deterministically by hybrid logical clock, and the losing value is kept for review, (3) edit-vs-delete is detected and offered as "restore with edits". |
-| Offline = read-only                        | Offline-first: an IndexedDB outbox, compaction while offline, idempotent replay on reconnect.                                                                                                                                                                                          |
-| Permissions checked when you click         | Permissions are **part of the state**. Offline edits are re-checked when they arrive. Refused edits are **rescued into your drafts**, not lost.                                                                                                                                        |
-| History = backups                          | **Time travel**: scrub through every change ever made and restore any version (as new changes, so it's non-destructive).                                                                                                                                                               |
+| Typical "state sync"                       | Continuum                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Saves the document on a timer or on "Save" | Every keystroke is an **operation** in an append-only event log. There is no save button to forget.                                                                                                                                                                                                                                                                                                                                                             |
+| Restores data                              | Restores **work in progress**: unsaved drafts, half-filled forms, wizard step, open modal, selection, scroll anchor, caret.                                                                                                                                                                                                                                                                                                                                     |
+| Pixel scroll restoration                   | **Semantic restoration**: "widget X was at the top, caret at char 19 of the title". This rebuilds correctly on a phone, tablet or laptop with different layouts.                                                                                                                                                                                                                                                                                                |
+| Last write silently wins                   | **Three-tier conflict handling**: (1) different parts of the same text are merged automatically, (2) true clashes are resolved deterministically by hybrid logical clock, and the losing value is kept for review, (3) edit-vs-delete is detected and offered as "restore with edits". Your own unsaved drafts edited on two devices resolve by HLC too, so a stale offline device can't overwrite newer work; the older draft is kept under _Rescued changes_. |
+| Offline = read-only                        | Offline-first: an IndexedDB outbox, compaction while offline, idempotent replay on reconnect.                                                                                                                                                                                                                                                                                                                                                                   |
+| Permissions checked when you click         | Permissions are **part of the state**. Offline edits are re-checked when they arrive. Refused edits are **rescued into your drafts**, not lost.                                                                                                                                                                                                                                                                                                                 |
+| History = backups                          | **Time travel**: scrub through every change ever made and restore any version (as new changes, so it's non-destructive).                                                                                                                                                                                                                                                                                                                                        |
 
 ---
 
@@ -65,7 +65,7 @@ Features the problem statement doesn't list, but that a real "resume anywhere" p
 
 ## The interface
 
-- **Live 3D Sync Constellation (Three.js).** A glowing core (the event log) with every device orbiting it: cyan for this device, violet/indigo for other online devices, amber for offline ones. Every **real** operation flies as a comet: device → core → the other devices. Merges send a green shockwave, conflicts an amber one. It sits in the background of the app. Press **Sync map** to bring it centre stage with live device labels and stats.
+- **Live 3D Sync Constellation (Three.js).** A glowing core (the event log) with every device orbiting it: lime for this device, warm white for other online devices, ember for offline ones. Every **real** operation flies as a comet: device → core → the other devices. Merges send a green shockwave, conflicts an amber one. It sits in the background of the app. Press **Sync map** to bring it centre stage with live device labels and stats.
 - **Handoff "teleport" (GSAP).** When a device picks up where another left off, a light beam sweeps the screen, the "Resumed from …" headline assembles letter by letter, comets stream between the two devices in 3D, and the restored field glows.
 - **Motion everywhere it means something (GSAP + Flip).** Widgets glide to their new positions when anyone adds, deletes, resizes or reorders them, including changes made on another device. Numbers roll to their values, line charts draw themselves, bars grow, cards tilt in 3D with a cursor spotlight, a gradient pill slides between workflow steps, and drawers, modals and toasts have physical entrances and exits. Publishing fires a burst of particles.
 - **Graphite + Signal Lime design.** Warm graphite base, off-white text (close to Pantone 2026 "Cloud Dancer"), one solid lime accent with ember, mint and coral as supporting colours. It is the neutral-plus-one-bold-accent look used by Wise, Robinhood, Vercel and Linear. Frosted panels, dot-grid texture, Space Grotesk display type. Palette lives in CSS tokens at the top of `src/styles.css`. Honours `prefers-reduced-motion`.
@@ -142,15 +142,15 @@ Any URL takes `?device=&name=&kind=laptop|tablet|phone&user=`, so one machine ca
 
 ### Scripts
 
-| Script                            | What it does                                                                                               |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `npm run dev`                     | Vite dev server with the sync server attached (one process)                                                |
-| `npm test`                        | 28 tests: merge, conflicts, permissions, replay, snapshot, SSRF, input validation, CSV parsing, formatting |
-| `npm run typecheck`               | `tsc` in strict mode                                                                                       |
-| `npm run lint`                    | ESLint (TypeScript, React hooks, Fast Refresh rules)                                                       |
-| `npm run format` / `format:check` | Prettier                                                                                                   |
-| `npm run check`                   | typecheck + lint + test, the same gate CI runs on every push                                               |
-| `npm run build` / `npm start`     | Production build, then the production server                                                               |
+| Script                            | What it does                                                                                                             |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `npm run dev`                     | Vite dev server with the sync server attached (one process)                                                              |
+| `npm test`                        | 33 tests: merge, conflicts, permissions, replay, snapshot, SSRF, input validation, clock safety, CSV parsing, formatting |
+| `npm run typecheck`               | `tsc` in strict mode                                                                                                     |
+| `npm run lint`                    | ESLint (TypeScript, React hooks, Fast Refresh rules)                                                                     |
+| `npm run format` / `format:check` | Prettier                                                                                                                 |
+| `npm run check`                   | typecheck + lint + test, the same gate CI runs on every push                                                             |
+| `npm run build` / `npm start`     | Production build, then the production server                                                                             |
 
 ### Configuration (production server)
 
@@ -184,8 +184,10 @@ tests/       node:test suites
 - **Authorization:** role checks (owner, editor, viewer) on every op, including replayed offline queues; devices can only write their own session, and people only their own drafts; signed-out devices are refused.
 - **SSRF:** "Any JSON API" blocks private, loopback, link-local and metadata addresses and refuses redirects.
 - **HTTP headers:** Content-Security-Policy, `nosniff`, Referrer-Policy, Permissions-Policy and COOP on the production server.
+- **Clock safety:** a timestamp more than 2 minutes in the future is re-stamped with server time, so a broken or malicious clock can't win every conflict or drag other devices' clocks forward.
+- **Conflict records are server-owned:** clients can only mark an existing conflict resolved; its contents always come from the server's copy.
 - **Destructive endpoint:** `/api/reset` is disabled in production unless explicitly enabled.
-- **Not done yet:** user authentication. Identities are demo identities chosen by URL; add OAuth/OIDC with signed device tokens before real use.
+- **Not done yet: user authentication.** Identities are demo identities chosen by URL, so roles are enforced for whoever a client _says_ it is, and anyone can claim to be anyone. Add OAuth/OIDC with signed device tokens before real use.
 
 ---
 
