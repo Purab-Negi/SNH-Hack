@@ -425,7 +425,11 @@ function introTimeline(boot: HTMLElement | null, ui: HTMLElement | null, done: (
   } else done();
   if (reducedMotion) return;
   tl.from(ui.querySelector('.topbar'), { y: -60, opacity: 0, duration: 1 }, 0.35)
-    .from(ui.querySelectorAll('.topbar > *'), { y: -14, opacity: 0, stagger: 0.04, duration: 0.7 }, 0.5)
+    .from(
+      ui.querySelectorAll('.topbar > *'),
+      { y: -14, opacity: 0, stagger: 0.04, duration: 0.7, clearProps: 'opacity,transform' },
+      0.5,
+    )
     .from(ui.querySelector('.brand-mark'), { rotation: -180, scale: 0.4, duration: 1.2, ease: 'elastic.out(1, 0.5)' }, 0.45)
     .from(ui.querySelector('.stepper'), { y: 20, opacity: 0, duration: 0.8 }, 0.6);
 }
@@ -570,7 +574,8 @@ function TopBar({
           gsap.fromTo(
             statusRef.current,
             { scale: 1.06 },
-            { scale: 1, duration: 0.5, ease: 'elastic.out(1, 0.4)', overwrite: true },
+            // 'auto' only replaces an earlier scale pulse; `true` would also kill the intro fade and leave the pill invisible.
+            { scale: 1, duration: 0.5, ease: 'elastic.out(1, 0.4)', overwrite: 'auto' },
           );
       }),
     [],

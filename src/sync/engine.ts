@@ -85,7 +85,9 @@ export class Engine {
   rejected: { op: ClientOp; reason: string; at: number }[] = [];
   caughtUp = false;
   ready = false;
-  offlineSince: number | null = Date.now();
+  /** When this tab lost its connection; null until it has been online once (a first connect is not a "reconnect"). */
+  offlineSince: number | null = null;
+  private wasOnline = false;
   version = 0;
   clock: Clock;
   /** Per-tab id: tabs of one device share state but must never mint the same op id. */
@@ -365,7 +367,7 @@ export class Engine {
   private onDisconnected(): void {
     for (const p of this.pending) p.sent = false;
     this.caughtUp = false;
-    this.offlineSince ??= Date.now();
+    if (this.wasOnline) this.offlineSince ??= Date.now();
     this.status = 'offline';
     this.emit();
   }
@@ -462,7 +464,9 @@ export class Engine {
         const offlineMs = this.offlineSince ? Date.now() - this.offlineSince : 0;
         const replayed = this.pending.length;
         this.offlineSince = null;
-        if (this.ready && replayed > 0) this.fire({ type: 'reconnected', replayed, offlineMs });
+        const firstConnect = !this.wasOnline;
+        this.wasOnline = true;
+        if (this.ready && replayed > 0 && !firstConnect) this.fire({ type: 'reconnected', replayed, offlineMs });
         this.markReady();
         break;
       }
@@ -516,7 +520,9 @@ export class Engine {
 
   private onReject(op: ClientOp, reason: string): void {
     const i = this.pending.findIndex((p) => p.id === op.id);
-    if (i >= 0) this.pending.splice(i, 1);
+    // Rescue our own copy: the server never echoes back the payload of an op it could not parse.
+    const mine = i >= 0 ? this.pending.splice(i, 1)[0] : undefined;
+    if (mine) op = { ...op, path: mine.path, value: mine.value };
     this.refresh(op.path);
     this.rejected.push({ op, reason, at: Date.now() });
     // Nothing is lost: a rejected change is rescued into the author's own drafts.
