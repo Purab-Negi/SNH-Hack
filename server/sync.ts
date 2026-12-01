@@ -10,7 +10,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
-import { Clock } from '../shared/hlc.ts';
+import { Clock, isFromFuture } from '../shared/hlc.ts';
 import { INTERVAL_MS, fetchSource, previewSource } from './sources.ts';
 import { LIMITS, isAllowedOrigin, parseClientMsg, rateLimiter } from './validate.ts';
 import {
@@ -28,6 +28,14 @@ import {
   type SourceData,
   type ServerOp,
 } from '../shared/protocol.ts';
+
+/** Unsaved per-person drafts: user/<user>/draft/<widget>/<field>. */
+const DRAFT = /^user\/([^/]+)\/draft\//;
+
+const REFRESH_COOLDOWN_MS = 10_000;
+
+const isConflict = (v: unknown): v is Conflict =>
+  !!v && typeof v === 'object' && typeof (v as Conflict).id === 'string' && typeof (v as Conflict).path === 'string';
 
 const DATA_DIR = process.env.CONTINUUM_DATA ?? path.resolve(process.cwd(), 'data');
 
@@ -234,9 +242,11 @@ export class Workspace {
   async refresh(id: string): Promise<SourceData | null> {
     const cfg = this.state.get(`doc/sources/${id}`)?.value as SourceConfig | undefined;
     if (!cfg || cfg.kind === 'csv' || this.fetching.has(id)) return null;
+    const prev = this.state.get(`data/${id}`)?.value as SourceData | undefined;
+    // Manual refreshes are cheap to spam; don't let them hammer the upstream API or grow the log.
+    if (prev && Date.now() - (this.lastTry.get(id) ?? 0) < REFRESH_COOLDOWN_MS) return prev;
     this.fetching.add(id);
     this.lastTry.set(id, Date.now());
-    const prev = this.state.get(`data/${id}`)?.value as SourceData | undefined;
     let next: SourceData;
     try {
       next = await fetchSource(cfg);
@@ -246,6 +256,10 @@ export class Workspace {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (prev?.error === msg) {
+        this.fetching.delete(id);
+        return prev; // same failure as last time: nothing new to record
+      }
       next = prev
         ? { ...prev, error: msg, errorAt: Date.now() }
         : { points: [], unit: 'number', label: cfg.label, origin: cfg.kind, fetchedAt: 0, error: msg, errorAt: Date.now() };
@@ -275,7 +289,13 @@ export class Workspace {
         return owner === op.device ? null : 'Cannot write another device’s session';
       case 'system':
         if (head === 'acl') return role === 'owner' ? null : 'Only the owner can change access';
-        if (head === 'conf') return role === 'viewer' ? `${op.user} has view-only access` : null;
+        if (head === 'conf') {
+          if (role === 'viewer') return `${op.user} has view-only access`;
+          const v = op.value as Partial<Conflict> | null;
+          if (!isConflict(this.state.get(op.path)?.value)) return 'Conflicts are created by the server';
+          if (!v || typeof v !== 'object' || v.status !== 'resolved') return 'A conflict can only be marked resolved';
+          return null;
+        }
         if (head === 'data') return 'Source data is written by the server';
         if (head === 'revoked') {
           // You can sign out your own devices; the owner can sign out anyone's.
@@ -313,10 +333,18 @@ export class Workspace {
     return base;
   }
 
+  /** The server's own conflict record, marked resolved with the client's (length-capped) note. */
+  private resolution(op: ClientOp): Conflict {
+    const cur = this.state.get(op.path)!.value as Conflict;
+    const note = (op.value as { resolution?: unknown }).resolution;
+    return { ...cur, status: 'resolved', resolution: typeof note === 'string' ? note.slice(0, 200) : 'Resolved' };
+  }
+
   private openConflictFor(p: string, structural: boolean): Conflict | undefined {
     for (const [k, r] of this.state) {
       if (!k.startsWith('conf/')) continue;
-      const c = r.value as Conflict;
+      const c = r.value;
+      if (!isConflict(c)) continue;
       if (c.status !== 'open' || c.path !== p) continue;
       const isStructural = c.kind === 'edit-deleted' || c.kind === 'deleted-edited';
       if (isStructural === structural) return c;
@@ -335,17 +363,38 @@ export class Workspace {
     return !!this.state.get(`revoked/${device}`)?.value;
   }
 
+  /**
+   * Apply one client op. Never leaves the log half-applied: if anything throws after an op was
+   * appended, the ops already written are still returned so every replica receives them.
+   */
   submit(op: ClientOp): SubmitResult {
+    const before = this.seq;
+    try {
+      return this.apply(op);
+    } catch (err) {
+      console.error(`[${this.id}] failed to apply op on ${op.path}:`, err);
+      const out = this.ops.filter((o) => o.seq > before);
+      return out.length ? { out } : { out, reject: 'Server error while applying this change' };
+    }
+  }
+
+  private apply(op: ClientOp): SubmitResult {
     if (this.ids.has(op.id)) return { out: [] }; // idempotent replay of a resent outbox
     if (this.isRevoked(op.device)) return { out: [], reject: 'This device was signed out remotely' };
     const reason = this.check(op);
     if (reason) return { out: [], reject: reason };
+    // A clock far in the future would win every conflict and poison every replica's clock.
+    // Keep the edit, but re-stamp it with server time.
+    if (isFromFuture(op.hlc)) op = { ...op, hlc: this.clock.now() };
+    // Clients may only resolve a conflict record; its contents always come from the server's copy.
+    if (op.path.startsWith('conf/')) op = { ...op, value: this.resolution(op) };
     this.clock.recv(op.hlc);
 
     const out: ServerOp[] = [];
     const cur = this.state.get(op.path);
+    const draftOwner = DRAFT.exec(op.path)?.[1];
     const concurrent =
-      layerOf(op.path) === 'doc' &&
+      (layerOf(op.path) === 'doc' || draftOwner !== undefined) &&
       cur !== undefined &&
       cur.seq > op.seenSeq &&
       cur.device !== op.device &&
@@ -353,6 +402,24 @@ export class Workspace {
 
     if (!concurrent || !cur) {
       out.push(this.append({ ...op, applied: true }));
+    } else if (draftOwner !== undefined) {
+      // The same person's unsaved work, edited on two devices. The newest edit (by HLC, not by
+      // arrival order) wins, so a stale offline device can't clobber newer work; the other value
+      // is kept in that person's rescued drafts.
+      const incomingWins = op.hlc > cur.hlc;
+      out.push(this.append({ ...op, applied: incomingWins }));
+      const loser = incomingWins ? { value: cur.value, device: cur.device } : { value: op.value, device: op.device };
+      if (loser.value !== null && loser.value !== undefined) {
+        out.push(
+          this.sys(`user/${draftOwner}/rescued/d${this.seq + 1}`, {
+            path: op.path,
+            value: loser.value,
+            reason: `Older draft from ${this.nameOf(loser.device)}; a newer one from ${this.nameOf(incomingWins ? op.device : cur.device)} was kept`,
+            kind: 'older-draft',
+            at: Date.now(),
+          }),
+        );
+      }
     } else {
       const base = this.baseFor(op);
       const merged =

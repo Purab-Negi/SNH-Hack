@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { merge3, type ClientOp, type Conflict } from '../shared/protocol.ts';
-import { Clock, packHlc } from '../shared/hlc.ts';
+import { Clock, hlcMillis, packHlc } from '../shared/hlc.ts';
 import { Workspace } from '../server/sync.ts';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'continuum-'));
@@ -199,4 +199,71 @@ test('“Any JSON API” refuses private and local addresses (SSRF guard)', asyn
   ]) {
     await assert.rejects(fetchSource({ kind: 'rest', params: { url } }), /blocked|Only http|resolve/, url);
   }
+});
+
+test('a stale offline draft cannot overwrite a newer draft from another device', () => {
+  const w = new Workspace('t-draft', tmp(), 'sample');
+  const seen = w.seq;
+  const path = 'user/ava/draft/rev/title';
+  // The laptop typed this 10 minutes ago, then went offline.
+  const old = packHlc(Date.now() - 600_000, 0, 'laptop');
+  const laptopOp: ClientOp = {
+    id: old,
+    hlc: old,
+    device: 'laptop',
+    user: 'ava',
+    path,
+    value: 'Revenue (laptop, older)',
+    seenSeq: seen,
+  };
+  // Meanwhile the tablet made a newer edit, which reached the server first.
+  w.submit(device('tablet')(path, 'Revenue (tablet, newer)', seen));
+  const r = w.submit(laptopOp); // the laptop comes back online and replays its outbox
+  assert.equal(w.state.get(path)?.value, 'Revenue (tablet, newer)', 'newest edit wins, not the last to arrive');
+  const rescued = r.out.find((o) => o.path.startsWith('user/ava/rescued/'));
+  assert.ok(rescued, 'the older draft is kept, not dropped');
+  assert.equal((rescued.value as { value: unknown }).value, 'Revenue (laptop, older)');
+});
+
+test('a timestamp from the far future is re-stamped and cannot poison the clock', () => {
+  const w = new Workspace('t-future', tmp(), 'sample');
+  const evil = 'zzzzzzzzz.zzzzz.mallory';
+  w.submit({ id: 'evil1', hlc: evil, device: 'mallory', user: 'mallory', path: 'doc/title', value: 'pwned', seenSeq: w.seq });
+  const stored = w.ops.at(-1)!;
+  assert.notEqual(stored.hlc, evil);
+  assert.ok(hlcMillis(stored.hlc) <= Date.now(), 'stamped with server time');
+  // An honest, later edit still goes through and wins.
+  w.submit(device('laptop')('doc/title', 'Q4 dashboard', w.seq));
+  assert.equal(w.state.get('doc/title')?.value, 'Q4 dashboard');
+});
+
+test('clocks ignore far-future timestamps and never overflow their counter width', () => {
+  const c = new Clock('a');
+  c.recv('zzzzzzzzz.zzzzz.evil');
+  assert.ok(hlcMillis(c.now()) <= Date.now(), 'clock was not dragged into the future');
+  const d = new Clock('b');
+  d.recv(packHlc(Date.now() + 1000, 36 ** 5 - 1, 'x'));
+  assert.match(d.now(), /^[0-9a-z]{9}\.[0-9a-z]{5}\.b$/);
+});
+
+test('clients can resolve conflicts but not forge or corrupt them', () => {
+  const w = new Workspace('t-conf', tmp(), 'sample');
+  const A = device('laptop');
+  const B = device('tablet');
+  const seen = w.seq;
+  w.submit(A('w/rev/span', 6, seen));
+  const r = w.submit(B('w/rev/span', 3, seen));
+  const conf = r.out.find((o) => o.path.startsWith('conf/'))!;
+  assert.ok(w.submit(A('conf/zz', null, w.seq)).reject, 'cannot create a conflict record');
+  assert.ok(w.submit(A(conf.path, null, w.seq)).reject, 'cannot null out a conflict record');
+  const ok = w.submit(A(conf.path, { status: 'resolved', resolution: 'Kept 6', winner: 'forged' }, w.seq));
+  assert.equal(ok.reject, undefined);
+  const v = w.state.get(conf.path)?.value as Conflict;
+  assert.equal(v.status, 'resolved');
+  assert.equal(v.resolution, 'Kept 6');
+  assert.notEqual(v.winner as unknown, 'forged', 'contents come from the server copy');
+  // Conflict handling keeps working afterwards.
+  const seen2 = w.seq;
+  w.submit(A('w/rev/span', 9, seen2));
+  assert.ok(w.submit(B('w/rev/span', 2, seen2)).out.some((o) => o.path.startsWith('conf/')));
 });

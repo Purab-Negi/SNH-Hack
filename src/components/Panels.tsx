@@ -231,19 +231,20 @@ function Rescued() {
   const e = useEngine();
   const items = e
     .keys(e.up('rescued/'))
-    .map((k) => ({ k, v: e.get<{ path: string; value: unknown; reason: string; at: number }>(k) }))
+    .map((k) => ({ k, v: e.get<{ path: string; value: unknown; reason: string; at: number; kind?: string }>(k) }))
     .filter((x) => x.v);
   if (!items.length) return null;
   return (
     <>
       <h3 className="section-title">Rescued changes</h3>
       <p className="muted small">
-        The server refused these (permissions changed while you were away). They were kept in your drafts.
+        Changes the server couldn’t apply as-is — refused after a permission change, or an older draft replaced by a newer one
+        from another device. Nothing was thrown away.
       </p>
       {items.map(({ k, v }) => (
         <div key={k} className="conflict open">
           <div className="conflict-head">
-            <span className="badge rejected">rejected</span>
+            <span className="badge rejected">{v!.kind === 'older-draft' ? 'older draft' : 'rejected'}</span>
             <strong>{labelForPath(e, v!.path)}</strong>
           </div>
           <code>{fmtValue(v!.value)}</code>
