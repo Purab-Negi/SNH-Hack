@@ -1,0 +1,5 @@
+dist
+data
+presentation
+node_modules
+package-lock.json
