@@ -1,0 +1,228 @@
+# Continuum: websites that resume themselves
+
+**SNH'26 · Web Development track · Problem SNH-WD-01 (StateSync Web)**
+
+Most apps "save data". Continuum reconstructs the whole **operational state** of a person's work: the document, the unsaved edits, the half-finished wizard, the open dialog, the selected widget, the stage of the workflow, even the caret position inside a text field. It brings all of that back on any device, after a crash, a lost connection or a gap of several days.
+
+The demo app is a dashboard builder (connect data → build → publish). The sync engine underneath is generic.
+
+---
+
+## What makes it different
+
+| Typical "state sync"                       | Continuum                                                                                                                                                                                                                                                                              |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Saves the document on a timer or on "Save" | Every keystroke is an **operation** in an append-only event log. There is no save button to forget.                                                                                                                                                                                    |
+| Restores data                              | Restores **work in progress**: unsaved drafts, half-filled forms, wizard step, open modal, selection, scroll anchor, caret.                                                                                                                                                            |
+| Pixel scroll restoration                   | **Semantic restoration**: "widget X was at the top, caret at char 19 of the title". This rebuilds correctly on a phone, tablet or laptop with different layouts.                                                                                                                       |
+| Last write silently wins                   | **Three-tier conflict handling**: (1) different parts of the same text are merged automatically, (2) true clashes are resolved deterministically by hybrid logical clock, and the losing value is kept for review, (3) edit-vs-delete is detected and offered as "restore with edits". |
+| Offline = read-only                        | Offline-first: an IndexedDB outbox, compaction while offline, idempotent replay on reconnect.                                                                                                                                                                                          |
+| Permissions checked when you click         | Permissions are **part of the state**. Offline edits are re-checked when they arrive. Refused edits are **rescued into your drafts**, not lost.                                                                                                                                        |
+| History = backups                          | **Time travel**: scrub through every change ever made and restore any version (as new changes, so it's non-destructive).                                                                                                                                                               |
+
+---
+
+## Real data
+
+The default dashboard (**Market & Product Pulse**) runs on live public data and needs no API keys:
+
+| Source           | Provider                                 | Example                                                                  |
+| ---------------- | ---------------------------------------- | ------------------------------------------------------------------------ |
+| Crypto price     | CoinGecko                                | Bitcoin, Ethereum (USD, daily)                                           |
+| Exchange rate    | Frankfurter · ECB reference rates        | USD → INR                                                                |
+| npm downloads    | npm registry                             | `react` downloads per day                                                |
+| Weather          | Open-Meteo (geocoded from any city name) | Mumbai daily max temperature                                             |
+| Wikipedia views  | Wikimedia REST API                       | "Artificial intelligence" page views                                     |
+| **Any JSON API** | your endpoint                            | path to the list + date/value fields                                     |
+| **CSV file**     | your own data                            | parsed in the browser; date + value column; sum / average / last per day |
+
+How it fits the StateSync design:
+
+- **The server owns freshness.** It polls each source on its interval (15m / 1h / 6h / 1d) and writes the normalised series into the event log as a system op (`data/<id>`). It only writes when the numbers actually changed, so the log doesn't bloat.
+- **Every device sees identical numbers**, and an **offline device keeps showing the last data it synced**. A failed refresh keeps the previous points and marks the card "refresh failed, showing last data".
+- **Time travel replays the data too**, so a past version of the dashboard shows the numbers it showed then.
+- **The connect wizard is resumable like everything else.** Even an uploaded CSV lives in your synced drafts, so you can upload on the laptop and finish mapping columns on the tablet.
+- **Every card shows where its numbers come from and how fresh they are.** Sample data is always labelled "Sample data".
+- **Security:** clients can't forge `data/*` (only the server writes it). "Any JSON API" is fetched server-side behind an SSRF guard: public http(s) hosts only, private/loopback/link-local/metadata IPs blocked, no redirects, 2 MB and 10 s limits.
+
+---
+
+## Beyond the brief
+
+Features the problem statement doesn't list, but that a real "resume anywhere" product needs:
+
+| Feature                              | Why it matters for StateSync                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **While you were away** digest       | The brief mentions returning _after several days_. Restoring your state isn't enough; you also need to know what others changed meanwhile. On reconnect, Continuum summarises every change made by other devices since this one last synced (who, what, which fields), with "Show" jump links and a shortcut to any conflicts waiting on you.       |
+| **Live presence & soft locks**       | Prevents conflicts instead of just resolving them. Cards show who has a widget open, and fields show "Sam is typing here (Laptop)", driven by the synced UI-session layer.                                                                                                                                                                          |
+| **Cross-device undo / redo**         | The undo stack is operational state too. It lives in your synced USER layer: undo on the tablet what you did on the laptop, or after a crash. Typing collapses into one step, and multi-field actions (Apply, Add widget, Restore version) are a single step. Undo detects drift and asks before overwriting someone else's newer change. ⌘Z / ⇧⌘Z. |
+| **Multi-tab sync**                   | The brief mentions switching tabs. Tabs of one device share edits instantly over `BroadcastChannel`, even with no network. An offline tab's edits escape through a sibling tab that is online, and the server dedupes them. Each tab also gets its own clock id, so two tabs can never mint the same op id.                                         |
+| **Remote sign-out of a lost device** | Permissions plus cross-device. Sign a device out from any other device: it is refused by the server, its queued ops are discarded, and on its next connection it erases everything it stored for the workspace.                                                                                                                                     |
+| **Snapshot boot**                    | Scalability. A brand-new device receives one compact snapshot of current state instead of replaying the entire log (e.g. 105 registers instead of 282 ops). Devices that were here before still replay only what they missed, which is what powers the digest.                                                                                      |
+| **Shareable view links**             | Navigation state as a URL. _Share view_ copies a link that opens anyone in the workspace on the same stage, widget and scroll position.                                                                                                                                                                                                             |
+
+---
+
+## The interface
+
+- **Live 3D Sync Constellation (Three.js).** A glowing core (the event log) with every device orbiting it: cyan for this device, violet/indigo for other online devices, amber for offline ones. Every **real** operation flies as a comet: device → core → the other devices. Merges send a green shockwave, conflicts an amber one. It sits in the background of the app. Press **Sync map** to bring it centre stage with live device labels and stats.
+- **Handoff "teleport" (GSAP).** When a device picks up where another left off, a light beam sweeps the screen, the "Resumed from …" headline assembles letter by letter, comets stream between the two devices in 3D, and the restored field glows.
+- **Motion everywhere it means something (GSAP + Flip).** Widgets glide to their new positions when anyone adds, deletes, resizes or reorders them, including changes made on another device. Numbers roll to their values, line charts draw themselves, bars grow, cards tilt in 3D with a cursor spotlight, a gradient pill slides between workflow steps, and drawers, modals and toasts have physical entrances and exits. Publishing fires a burst of particles.
+- **Graphite + Signal Lime design.** Warm graphite base, off-white text (close to Pantone 2026 "Cloud Dancer"), one solid lime accent with ember, mint and coral as supporting colours. It is the neutral-plus-one-bold-accent look used by Wise, Robinhood, Vercel and Linear. Frosted panels, dot-grid texture, Space Grotesk display type. Palette lives in CSS tokens at the top of `src/styles.css`. Honours `prefers-reduced-motion`.
+
+---
+
+## Architecture
+
+```
+ ┌──────────── Device (browser) ─────────────┐          ┌──────── Server (Node) ────────┐
+ │ React UI = pure function of synced state  │          │  Sequencer                    │
+ │        ▲                    │ set(path,v) │  ops     │   • ACL check                 │
+ │        │                    ▼             │ ───────▶ │   • concurrency detection     │
+ │  view = confirmed ⊕ outbox (optimistic)   │  (WS)    │     (seenSeq vs register seq) │
+ │        ▲                    │             │          │   • 3-way merge / HLC LWW     │
+ │  confirmed ◀── replay ── server ops       │ ◀─────── │   • conflict records          │
+ │                             │             │ broadcast│  Append-only JSONL event log  │
+ │  IndexedDB: snapshot + outbox + HLC       │          │  (state = replay of the log)  │
+ └───────────────────────────────────────────┘          └───────────────────────────────┘
+```
+
+### One state map, four layers
+
+Everything lives in one flat map of `path → register`. Each register stores a value, a hybrid logical clock (HLC) timestamp, the device that wrote it, and its sequence number.
+
+| Layer            | Paths               | Scope                               | Example                                                                                  |
+| ---------------- | ------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------- |
+| **Document**     | `doc/…`, `w/<id>/…` | Shared, conflict-checked            | widget title, data source                                                                |
+| **Unsaved work** | `user/<u>/…`        | Follows the _person_ across devices | widget drafts, wizard answers, add-widget form, what-if calculator inputs, rescued edits |
+| **UI session**   | `sess/<device>/…`   | One device; adopted on handoff      | stage, selected widget, open modal/panel, caret, scroll anchor, last-active time         |
+| **System**       | `acl/…`, `conf/…`   | Permissions and conflict records    | `acl/sam = viewer`                                                                       |
+
+Temporary calculations (the what-if projection) are **not stored**. Only their inputs are synced, and the result is recomputed, so it can never go stale.
+
+### How a change flows
+
+1. `engine.set(path, value)` creates an op `{id, hlc, path, value, seenSeq}`. `seenSeq` is the last server sequence this device had seen: its causal horizon.
+2. The op is added to the outbox in **IndexedDB** before anything else, then applied optimistically to the view.
+3. When online, the outbox is sent over WebSocket. While offline it **compacts**: only the latest value per path is kept.
+4. The server checks permissions, then tests for concurrency. An op is concurrent if the current register was written by another device **after** the author's `seenSeq`.
+   - not concurrent → applied
+   - concurrent text with non-overlapping edits → **3-way merge** against the value the author started from
+   - otherwise → the **higher HLC wins**, and a conflict record keeps both values
+   - writes to a widget someone else deleted (and vice versa) → structural conflict
+5. The server appends the op to the JSONL log and broadcasts it. Every device replays the same ordered log, so all replicas **converge**.
+6. On reconnect a device sends `lastSeq`, receives what it missed, and resends its outbox. The server dedupes by op id, so a retry can't apply a change twice.
+
+### Cross-device handoff
+
+Each device bumps `sess/<device>/at` on real activity (scroll and caret capture don't count). When a device opens, or regains focus, it looks for a more recent session belonging to the same person:
+
+- **Fresh open** → it adopts that session automatically (stage, selection, open dialog, caret, scroll anchor) and shows a toast with **"Stay here instead"** (one-click undo).
+- **Already open** → it shows a banner: _"Continue from Laptop A? Build dashboard · editing 'Revenue' · 2m ago · that device is offline now"_.
+
+---
+
+## Run it
+
+Requires Node ≥ 22.18 (runs TypeScript natively; developed on Node 26).
+
+```bash
+npm install
+```
+
+```bash
+npm run dev          # app + sync server on http://localhost:5173
+```
+
+```bash
+npm run build && npm start   # production on http://localhost:8787
+```
+
+Any URL takes `?device=&name=&kind=laptop|tablet|phone&user=`, so one machine can act as several devices. Each one gets its own isolated IndexedDB. The **Inspector → Devices** tab has one-click "Open as tablet / phone / Sam".
+
+### Scripts
+
+| Script                            | What it does                                                                                               |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `npm run dev`                     | Vite dev server with the sync server attached (one process)                                                |
+| `npm test`                        | 28 tests: merge, conflicts, permissions, replay, snapshot, SSRF, input validation, CSV parsing, formatting |
+| `npm run typecheck`               | `tsc` in strict mode                                                                                       |
+| `npm run lint`                    | ESLint (TypeScript, React hooks, Fast Refresh rules)                                                       |
+| `npm run format` / `format:check` | Prettier                                                                                                   |
+| `npm run check`                   | typecheck + lint + test, the same gate CI runs on every push                                               |
+| `npm run build` / `npm start`     | Production build, then the production server                                                               |
+
+### Configuration (production server)
+
+| Variable                    | Default   | Purpose                                          |
+| --------------------------- | --------- | ------------------------------------------------ |
+| `PORT`                      | `8787`    | Port to listen on                                |
+| `CONTINUUM_DATA`            | `./data`  | Where workspace event logs are stored            |
+| `CONTINUUM_ALLOW_RESET`     | off       | Set to `1` to enable `POST /api/reset`           |
+| `CONTINUUM_ALLOWED_ORIGINS` | same host | Extra origins allowed to open the sync WebSocket |
+| `CONTINUUM_NO_FETCH`        | off       | Set to `1` to stop polling real data sources     |
+
+### Project structure
+
+```
+shared/      protocol types, hybrid logical clock, 3-way merge (used by client and server)
+server/      sync sequencer + event log (sync.ts), data connectors (sources.ts),
+             input validation (validate.ts), production server (main.ts)
+src/sync/    client engine: optimistic view, IndexedDB outbox, multi-tab, undo history
+src/model/   pure domain logic: widgets, series, formatting, CSV import
+src/features/ presence and shareable view links
+src/components/ React UI (components only)
+src/three/   Three.js sync constellation
+tests/       node:test suites
+```
+
+### Security
+
+- **Input validation:** every WebSocket frame is parsed and validated at runtime (shape, id formats, path namespace, size). Malformed frames are dropped, and a handler error can't crash the server.
+- **Limits:** 2 MB frames, 1 MB per change, 500 changes per message, and a per-connection rate limit.
+- **Cross-site WebSocket hijacking:** browser connections are only accepted from the same host (or `CONTINUUM_ALLOWED_ORIGINS`).
+- **Authorization:** role checks (owner, editor, viewer) on every op, including replayed offline queues; devices can only write their own session, and people only their own drafts; signed-out devices are refused.
+- **SSRF:** "Any JSON API" blocks private, loopback, link-local and metadata addresses and refuses redirects.
+- **HTTP headers:** Content-Security-Policy, `nosniff`, Referrer-Policy, Permissions-Policy and COOP on the production server.
+- **Destructive endpoint:** `/api/reset` is disabled in production unless explicitly enabled.
+- **Not done yet:** user authentication. Identities are demo identities chosen by URL; add OAuth/OIDC with signed device tokens before real use.
+
+---
+
+## 3-minute demo script
+
+1. **Open** `http://localhost:5173/?device=laptop-a&name=Laptop%20A`. Go to _Build dashboard_, click **Revenue**, and change the title in the editor. Don't apply. Leave the caret mid-word.
+2. **Lose the network**: click **Go offline** (or **Crash tab**).
+3. **Open Tablet B** (Inspector → Devices → _Open as tablet_). It opens on the same stage, with the same widget selected, the same unsaved draft, and the caret flashing at the same character. The layout is different (bottom-sheet editor) because restoration is semantic.
+4. **Concurrent edits**: on the tablet, change the dashboard title by adding a word at the _start_ and set _Orders_ width to 2/4. On the offline laptop, add a word at the _end_ of the title, set _Orders_ to Full, and delete _Failed payments_. Then edit _Failed payments_ on the tablet.
+5. **Go online** on the laptop. You'll see:
+   - the title is **auto-merged** (both words kept),
+   - an _Orders width_ conflict: the later edit is in effect, the other is kept with "Use Laptop A's",
+   - **edit vs delete** on _Failed payments_, with "Restore with edits".
+6. **Permissions**: open as Sam, take Sam offline and edit something. As Ava, set Sam to _Viewer_. Bring Sam online: the edit is refused and **rescued** into Sam's drafts.
+7. **Crash**: start the _Add widget_ dialog, type half a title, and hit **Crash tab**. The dialog comes back with the text and caret.
+8. **Time travel**: Inspector → _Time travel_. Scrub through every change and restore any version.
+9. **Sync map**: click _Sync map_, then type on the tablet. Watch each edit fly from the tablet through the core to the laptop.
+10. **Away digest**: close the laptop tab, make a few edits on the tablet, and reopen the laptop. _While you were away_ lists them.
+11. **Undo across devices**: change something on the laptop, then press Undo on the tablet.
+12. **Lost device**: Inspector → Devices → _Sign out_ on the phone. The phone's screen locks and its local data is wiped.
+
+---
+
+## Mapping to the brief
+
+| Required                            | Where                                                                                            |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------ |
+| State capture                       | `src/sync/engine.ts` (op-per-change), `src/handoff.ts` (focus, caret, scroll anchor)             |
+| State synchronization               | WebSocket + server sequencer: `server/sync.ts`                                                   |
+| Conflict resolution                 | `Workspace.submit()` in `server/sync.ts`, `merge3()` in `shared/protocol.ts`, Conflict Center UI |
+| Cross-device recovery               | `handoffCandidate()` / `adopt()` / `restoreView()` in `src/handoff.ts`                           |
+| Offline/online transition           | IndexedDB outbox, compaction, idempotent replay, `lastSeq` catch-up                              |
+| Restoration of unfinished workflows | `user/<u>/wizard`, `addw`, `draft`, `calc`; session `stage`, `modal`, `selected`                 |
+| Permissions                         | `acl/*` in state, enforced on replay; rescued drafts                                             |
+
+## Tech stack
+
+React 19, TypeScript, Vite 7, **Three.js** (custom GLSL shaders for the core and particle fields), **GSAP 3** (+ Flip plugin), Node `http` + `ws`, IndexedDB, lucide-react icons. No database is required: the event log is plain JSONL, so it's easy to swap for Postgres or Redis Streams to scale horizontally (partition by workspace).
+
+AI-assisted development disclosure: built with the help of Claude (Anthropic).
