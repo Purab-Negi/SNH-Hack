@@ -22,9 +22,7 @@ export interface NodeInfo {
 
 const COL = {
   me: new THREE.Color('#c8f169'), // signal lime
-  laptop: new THREE.Color('#eeebe5'), // warm white
-  tablet: new THREE.Color('#4fd1b5'), // mint
-  phone: new THREE.Color('#e3c27a'), // sand
+  online: new THREE.Color('#eeebe5'), // warm white
   offline: new THREE.Color('#ff8a3d'), // ember
   ok: new THREE.Color('#5fd6a2'),
   warn: new THREE.Color('#ff9f43'),
@@ -351,7 +349,8 @@ export class SyncScene {
   private colorFor(n: NodeInfo): THREE.Color {
     if (!n.online) return COL.offline;
     if (n.me) return COL.me;
-    return n.kind === 'tablet' ? COL.tablet : n.kind === 'phone' ? COL.phone : COL.laptop;
+    // Colour means connection state only (it matches the legend); the label says what kind of device it is.
+    return COL.online;
   }
 
   setNodes(list: NodeInfo[]): void {
@@ -583,7 +582,7 @@ export class SyncScene {
         this.spawn(
           this.posOf(from),
           this.posOf(to),
-          i % 2 ? COL.me : COL.tablet,
+          i % 2 ? COL.me : COL.online,
           i === 9 ? () => this.arrive(to) : undefined,
           1.1,
         ),
