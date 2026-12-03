@@ -124,42 +124,61 @@ export function App() {
       introTimeline(bootEl.current, ui.current, () => setBootDone(true));
       // Animation frames pause in background tabs; never let the overlay outlive the boot.
       setTimeout(() => setBootDone(true), 2500);
-      const shared = consumeSharedView();
-      const c = shared ? null : handoffCandidate();
-      if (shared) {
-        toast({ tone: 'ok', text: `Opened the view ${shared.from} shared: ${describeView(shared)}` }, 6000);
-      } else if (c) {
-        const prev = adopt(c.device);
-        setTimeout(() => playTeleport(c.device, c.name), 900);
-        // The brief's scenario: the other device lost its connection. Say plainly what can't be here yet.
-        setTimeout(() => {
-          if (engine.status === 'online' && !engine.isOnline(c.device))
-            toast(
-              {
-                tone: 'warn',
-                text: `${c.name} is offline, so anything it changed after losing its connection isn't here yet. It will appear the moment ${c.name} reconnects.`,
-              },
-              12000,
-            );
-        }, 2500);
-        toast(
-          {
-            tone: 'ok',
-            text: `Resumed from ${c.name} (${timeAgo(c.at)}): ${c.summary}`,
-            action: {
-              label: 'Stay here instead',
-              run: () => {
-                applySession(prev);
-                setRestoreTick((t) => t + 1);
+      const decide = () => {
+        const shared = consumeSharedView();
+        const c = shared ? null : handoffCandidate();
+        if (shared) {
+          toast({ tone: 'ok', text: `Opened the view ${shared.from} shared: ${describeView(shared)}` }, 6000);
+        } else if (c) {
+          const prev = adopt(c.device);
+          setTimeout(() => playTeleport(c.device, c.name), 900);
+          // The brief's scenario: the other device lost its connection. Say plainly what can't be here yet.
+          setTimeout(() => {
+            if (engine.status === 'online' && !engine.isOnline(c.device))
+              toast(
+                {
+                  tone: 'warn',
+                  text: `${c.name} is offline, so anything it changed after losing its connection isn't here yet. It will appear the moment ${c.name} reconnects.`,
+                },
+                12000,
+              );
+          }, 2500);
+          toast(
+            {
+              tone: 'ok',
+              text: `Resumed from ${c.name} (${timeAgo(c.at)}): ${c.summary}`,
+              action: {
+                label: 'Stay here instead',
+                run: () => {
+                  applySession(prev);
+                  setRestoreTick((t) => t + 1);
+                },
               },
             },
-          },
-          10000,
-        );
-      } else if (engine.sess('stage')) {
-        toast({ tone: 'info', text: 'Restored your session exactly where you left it.' }, 4000);
+            10000,
+          );
+        } else if (engine.sess('stage')) {
+          toast({ tone: 'info', text: 'Restored your session exactly where you left it.' }, 4000);
+        }
+        setTimeout(() => setRestoreTick((t) => t + 1), 700);
+      };
+      if (engine.caughtUp || !engine.netEnabled) decide();
+      else {
+        // Booted from local state before the server answered (slow network, or a server waking
+        // up). A brand-new device has nothing local yet, so wait until it has caught up before
+        // deciding what to resume, or it would never find the session it should pick up.
+        let acted = false;
+        const onAct = () => (acted = true);
+        window.addEventListener('pointerdown', onAct, { once: true, capture: true });
+        window.addEventListener('keydown', onAct, { once: true, capture: true });
+        const stop = engine.onEvent((ev) => {
+          if (ev.type !== 'synced') return;
+          stop();
+          // Someone who has already started working here gets an offer instead of being moved.
+          if (acted) setHandoff(handoffCandidate());
+          else decide();
+        });
       }
-      setTimeout(() => setRestoreTick((t) => t + 1), 700);
     });
     return () => {
       uninstall();

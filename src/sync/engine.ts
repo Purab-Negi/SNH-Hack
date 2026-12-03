@@ -61,6 +61,8 @@ export interface BootInfo {
 
 type EngineEvent =
   | { type: 'ready' }
+  /** Caught up with the server (after every connect). */
+  | { type: 'synced' }
   | { type: 'conflict'; conflict: Conflict }
   | { type: 'reject'; op: ClientOp; reason: string }
   | { type: 'reconnected'; replayed: number; offlineMs: number }
@@ -484,6 +486,7 @@ export class Engine {
         this.wasOnline = true;
         if (this.ready && replayed > 0 && !firstConnect) this.fire({ type: 'reconnected', replayed, offlineMs });
         this.markReady();
+        this.fire({ type: 'synced' });
         break;
       }
       case 'reject':
