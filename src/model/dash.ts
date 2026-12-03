@@ -145,11 +145,25 @@ export function series(metric: string, n = 12): number[] {
 
 export const REGIONS = ['North America', 'Europe', 'India', 'Southeast Asia', 'LATAM'];
 
+/** Plain-language names for widget fields (shown in conflicts, toasts, undo labels). */
+export const FIELD_LABEL: Record<string, string> = {
+  title: 'title',
+  kind: 'chart type',
+  source: 'data source',
+  metric: 'metric',
+  color: 'colour',
+  span: 'width',
+  target: 'target',
+  order: 'position',
+};
+const SPAN_LABEL: Record<number, string> = { 1: '¼ width', 2: 'half width', 3: '¾ width', 4: 'full width' };
+const KIND_LABEL: Record<string, string> = { kpi: 'KPI', line: 'line chart', bar: 'bar chart', table: 'table' };
+
 export function labelForPath(e: Engine, path: string): string {
   const m = /^w\/([^/]+)\/([^/]+)$/.exec(path);
   if (m) {
     const t = e.get<string>(`w/${m[1]}/title`) ?? m[1];
-    return m[2] === 'exists' ? `“${t}” widget` : `“${t}” · ${m[2]}`;
+    return m[2] === 'exists' ? `“${t}” widget` : `“${t}” · ${FIELD_LABEL[m[2]] ?? m[2]}`;
   }
   if (path === 'doc/title') return 'Dashboard title';
   if (path === 'doc/source') return 'Data source';
@@ -286,6 +300,17 @@ export function deviceName(e: Engine, device: string): string {
 }
 
 /** Short, single-line rendering of any stored value for inspector/conflict UIs. */
+/** A value as a person would say it, given where it lives ("full width", not 4). */
+export function describeValue(e: Engine, path: string, v: unknown): string {
+  const field = /^w\/[^/]+\/([^/]+)$/.exec(path)?.[1];
+  if (field === 'span' && typeof v === 'number') return SPAN_LABEL[v] ?? `${v}/4 width`;
+  if (field === 'kind' && typeof v === 'string') return KIND_LABEL[v] ?? v;
+  if (field === 'color' && typeof v === 'string') return COLOR_LABELS[v] ?? v;
+  if (field === 'exists') return v === false ? 'deleted' : 'restored';
+  if (field === 'source' && typeof v === 'string') return e.get<SourceConfig>(`doc/sources/${v}`)?.label ?? v;
+  return fmtValue(v);
+}
+
 export function fmtValue(v: unknown): string {
   if (v === null || v === undefined) return '∅';
   if (typeof v === 'string') return `“${v.length > 48 ? v.slice(0, 46) + '…' : v}”`;

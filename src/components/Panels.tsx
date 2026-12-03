@@ -17,7 +17,7 @@ import {
 import { useEngine } from '../sync/instance.ts';
 import { LINK_ACL, layerOf, type Conflict, type LinkAccess, type Reg, type Role, type ServerOp } from '../../shared/protocol.ts';
 import { signOutHere } from '../features/signOut.ts';
-import { deviceName, fmtValue, labelForPath, listWidgets } from '../model/dash.ts';
+import { FIELD_LABEL, describeValue, deviceName, fmtValue, labelForPath, listWidgets } from '../model/dash.ts';
 import { describeSession, openDevice, timeAgo } from '../handoff.ts';
 import { WidgetCard } from './Widgets.tsx';
 import { historyGroup } from '../sync/history.ts';
@@ -141,7 +141,8 @@ export function ConflictCenter() {
                 <div>
                   <span className="who">{c.loser.name}</span>
                   <code>
-                    changed {c.field} → {fmtValue(c.loser.value)}
+                    changed the {FIELD_LABEL[c.field ?? ''] ?? c.field} →{' '}
+                    {c.field && wid ? describeValue(e, `w/${wid}/${c.field}`, c.loser.value) : fmtValue(c.loser.value)}
                   </code>
                 </div>
               </div>
@@ -151,11 +152,11 @@ export function ConflictCenter() {
                   <span className="who">
                     {c.winner.name} <em>in effect</em>
                   </span>
-                  <code>{fmtValue(c.winner.value)}</code>
+                  <code>{describeValue(e, c.path, c.winner.value)}</code>
                 </div>
                 <div>
                   <span className="who">{c.loser.name}</span>
-                  <code>{fmtValue(c.loser.value)}</code>
+                  <code>{describeValue(e, c.path, c.loser.value)}</code>
                 </div>
               </div>
             )}
