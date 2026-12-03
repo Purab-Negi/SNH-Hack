@@ -140,19 +140,20 @@ npm run build && npm start   # production on http://localhost:8787
 
 The first screen asks you to **create an account** (username + password). The first person to open a workspace owns it; anyone else signed in with the link can edit by default, and the owner can change that under **Access & devices**.
 
-Any URL takes `?ws=&device=&name=&kind=laptop|tablet|phone`, so one machine can act as several devices of the signed-in person. Each one gets its own isolated IndexedDB. The **Inspector → Devices** tab has one-click "Open as tablet / phone". To act as a second person, use a private window (or another browser) and create a second account.
+Any URL takes `?ws=&device=&name=&kind=laptop|tablet|phone`, so one machine can act as several devices of the signed-in person. Each one gets its own isolated IndexedDB. The **Demo** menu in the top bar has one-click "Open as tablet / phone", plus Go offline and Crash this tab. First-time visitors get a 60-second guided tour of the brief's own scenario (also under **Demo**). To act as a second person, use a private window (or another browser) and create a second account.
 
 ### Scripts
 
-| Script                            | What it does                                                                                                                                                    |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm run dev`                     | Vite dev server with the sync server attached (one process)                                                                                                     |
-| `npm test`                        | 41 tests: accounts and sessions, merge, conflicts, permissions, private drafts, replay, snapshot, SSRF, input validation, clock safety, CSV parsing, formatting |
-| `npm run typecheck`               | `tsc` in strict mode                                                                                                                                            |
-| `npm run lint`                    | ESLint (TypeScript, React hooks, Fast Refresh rules)                                                                                                            |
-| `npm run format` / `format:check` | Prettier                                                                                                                                                        |
-| `npm run check`                   | typecheck + lint + test, the same gate CI runs on every push                                                                                                    |
-| `npm run build` / `npm start`     | Production build, then the production server                                                                                                                    |
+| Script                            | What it does                                                                                                                                                                    |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run dev`                     | Vite dev server with the sync server attached (one process)                                                                                                                     |
+| `npm test`                        | 43 tests: accounts and sessions, log compaction, merge, conflicts, permissions, private drafts, replay, snapshot, SSRF, input validation, clock safety, CSV parsing, formatting |
+| `npm run typecheck`               | `tsc` in strict mode                                                                                                                                                            |
+| `npm run lint`                    | ESLint (TypeScript, React hooks, Fast Refresh rules)                                                                                                                            |
+| `npm run format` / `format:check` | Prettier                                                                                                                                                                        |
+| `npm run bench`                   | load test: N signed-in devices editing one workspace (see [Performance](#performance))                                                                                          |
+| `npm run check`                   | typecheck + lint + test, the same gate CI runs on every push                                                                                                                    |
+| `npm run build` / `npm start`     | Production build, then the production server                                                                                                                                    |
 
 ### Configuration (production server)
 
@@ -179,6 +180,26 @@ src/three/   Three.js sync constellation
 tests/       node:test suites
 ```
 
+### Performance
+
+`npm run bench -- <devices> <changes per second each> <seconds>` connects signed-in devices to one workspace and measures the time from sending a change until it comes back sequenced, plus throughput and memory. Server and every client run in one Node process on a 2017 laptop (i7-7820HQ), so these are a floor for the server alone:
+
+| Devices in one workspace | Changes/s | Deliveries/s | Echo latency p50 / p95 / p99 | Heap  |
+| ------------------------ | --------- | ------------ | ---------------------------- | ----- |
+| 100                      | 386       | 30k          | 3.5 / 27 / 108 ms            | 23 MB |
+| 200                      | 929       | 146k         | 10 / 38 / 98 ms              | 35 MB |
+
+What makes that possible:
+
+- **Group commit:** every op sequenced in one turn of the event loop is written to disk in one write.
+- **Coalesced broadcasts:** one frame per client per turn, serialised once per audience (once for everyone, or once per person when private drafts are involved).
+- **Log compaction:** document history (`doc/`, `w/`) is kept in full for time travel and merges; everything else (UI sessions, drafts, data refreshes, conflict records) keeps only its latest value. In the 200-device run, 15.4k sequenced ops compacted to 4.1k. A device that missed compacted ops still converges (tested).
+- **Idle unloading:** a workspace nobody has used for 10 minutes is flushed and dropped from memory, and its pollers stop.
+- **Shared upstream fetches:** every workspace polling the same data source shares one request.
+- **Snapshot boot:** a new device downloads current state, not history.
+
+Scaling past one process: partition workspaces across processes (each workspace's sequencer is independent) and move the JSONL log to Postgres or Redis Streams.
+
 ### Security
 
 - **Input validation:** every WebSocket frame is parsed and validated at runtime (shape, id formats, path namespace, size). Malformed frames are dropped, and a handler error can't crash the server.
@@ -203,15 +224,15 @@ tests/       node:test suites
 ## 3-minute demo script
 
 1. **Open** `http://localhost:5173/?device=laptop-a&name=Laptop%20A` and create an account. Go to _Build dashboard_, click **Revenue**, and change the title in the editor. Don't apply. Leave the caret mid-word.
-2. **Lose the network**: click **Go offline** (or **Crash tab**).
-3. **Open Tablet B** (Inspector → Devices → _Open as tablet_). It opens on the same stage, with the same widget selected, the same unsaved draft, and the caret flashing at the same character. The layout is different (bottom-sheet editor) because restoration is semantic.
+2. **Lose the network**: **Demo → Go offline** (or **Crash this tab**).
+3. **Open Tablet B** (**Demo → Open as tablet**). It opens on the same stage, with the same widget selected, the same unsaved draft, and the caret flashing at the same character. The layout is different (bottom-sheet editor) because restoration is semantic.
 4. **Concurrent edits**: on the tablet, change the dashboard title by adding a word at the _start_ and set _Orders_ width to 2/4. On the offline laptop, add a word at the _end_ of the title, set _Orders_ to Full, and delete _Failed payments_. Then edit _Failed payments_ on the tablet.
 5. **Go online** on the laptop. You'll see:
    - the title is **auto-merged** (both words kept),
    - an _Orders width_ conflict: the later edit is in effect, the other is kept with "Use Laptop A's",
    - **edit vs delete** on _Failed payments_, with "Restore with edits".
 6. **Permissions**: in a private window, create a second account (say _sam_) and open the same workspace. Take Sam offline and edit something. In your own window, set Sam to _Viewer_ under **Access & devices**. Bring Sam online: the edit is refused and **rescued** into Sam's drafts.
-7. **Crash**: start the _Add widget_ dialog, type half a title, and hit **Crash tab**. The dialog comes back with the text and caret.
+7. **Crash**: start the _Add widget_ dialog, type half a title, and hit **Demo → Crash this tab**. The dialog comes back with the text and caret.
 8. **Time travel**: Inspector → _Time travel_. Scrub through every change and restore any version.
 9. **Sync map**: click _Sync map_, then type on the tablet. Watch each edit fly from the tablet through the core to the laptop.
 10. **Away digest**: close the laptop tab, make a few edits on the tablet, and reopen the laptop. _While you were away_ lists them.
@@ -234,6 +255,6 @@ tests/       node:test suites
 
 ## Tech stack
 
-React 19, TypeScript, Vite 7, **Three.js** (custom GLSL shaders for the core and particle fields), **GSAP 3** (+ Flip plugin), Node `http` + `ws`, IndexedDB, lucide-react icons. No database is required: the event log is plain JSONL, so it's easy to swap for Postgres or Redis Streams to scale horizontally (partition by workspace).
+React 19, TypeScript, Vite 7, **Three.js** (custom GLSL shaders for the core and particle fields), **GSAP 3** (+ Flip plugin), Node `http` + `ws`, IndexedDB, lucide-react icons. No database is required: the event log is plain JSONL with compaction, so it's easy to swap for Postgres or Redis Streams to scale horizontally (partition by workspace).
 
 AI-assisted development disclosure: built with the help of Claude (Anthropic).
