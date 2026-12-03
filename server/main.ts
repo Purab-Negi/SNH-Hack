@@ -83,6 +83,10 @@ const server = http.createServer((req, res) => {
   const ext = path.extname(file);
   res.writeHead(200, {
     ...SECURITY_HEADERS,
+    // Served over HTTPS (directly or behind the host's proxy): tell browsers to never use plain HTTP.
+    ...(req.headers['x-forwarded-proto'] === 'https' || (req.socket as { encrypted?: boolean }).encrypted
+      ? { 'strict-transport-security': 'max-age=31536000; includeSubDomains' }
+      : {}),
     'content-type': TYPES[ext] ?? 'application/octet-stream',
     'cache-control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
   });
