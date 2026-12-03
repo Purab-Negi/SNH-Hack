@@ -1,5 +1,7 @@
 # Continuum: websites that resume themselves
 
+**Live demo:** https://continuum-ew2n.onrender.com — create an account to try it (free hosting: the first visit after a quiet spell takes about a minute to wake up, and accounts reset when it does).
+
 **SNH'26 · Web Development track · Problem SNH-WD-01 (StateSync Web)**
 
 Most apps "save data". Continuum reconstructs the whole **operational state** of a person's work: the document, the unsaved edits, the half-finished wizard, the open dialog, the selected widget, the stage of the workflow, even the caret position inside a text field. It brings all of that back on any device, after a crash, a lost connection or a gap of several days.
@@ -150,7 +152,7 @@ The repo includes a `Dockerfile` and a Render Blueprint (`render.yaml`): one con
 docker build -t continuum . && docker run -p 8787:8787 -v continuum-data:/data -e CONTINUUM_TRUST_PROXY=1 continuum
 ```
 
-On Render: **New → Blueprint**, pick this repository, apply. It creates a free web service with a health check on `/api/health`. The free plan has no persistent disk and sleeps after 15 idle minutes, so accounts and workspaces start fresh after a restart or wake-up; `render.yaml` shows the two lines to add for a paid plan with a disk at `/data`.
+This is how the [live demo](https://continuum-ew2n.onrender.com) runs. On Render: **New → Blueprint**, pick this repository, apply. It creates a free web service with a health check on `/api/health`. The free plan has no persistent disk and sleeps after 15 idle minutes, so accounts and workspaces start fresh after a restart or wake-up; `render.yaml` shows the two lines to add for a paid plan with a disk at `/data`.
 
 ### Scripts
 
