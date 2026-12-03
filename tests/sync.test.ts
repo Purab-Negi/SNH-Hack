@@ -119,6 +119,7 @@ test('state is rebuilt identically from the on-disk event log', () => {
   w.submit(A('w/rev/title', 'Net Revenue', seen));
   w.submit(B('w/rev/title', 'Revenue (USD)', seen));
   w.submit(A('user/ava/draft/ord/title', 'Orders (draft)', w.seq));
+  w.flushSync(); // log lines are group-committed once per event-loop turn
   const replayed = new Workspace('t7', dir, 'sample');
   assert.deepEqual([...replayed.state], [...w.state]);
 });
@@ -275,4 +276,48 @@ test('clients can resolve conflicts but not forge or corrupt them', () => {
   const seen2 = w.seq;
   w.submit(A('w/rev/span', 9, seen2));
   assert.ok(w.submit(B('w/rev/span', 2, seen2)).out.some((o) => o.path.startsWith('conf/')));
+});
+
+test('log compaction: same state, full document history, and stale replicas still converge', () => {
+  const dir = tmp();
+  const w = new Workspace('t-compact', dir, 'sample');
+  const A = device('laptop');
+  for (let i = 0; i < 3000; i++) {
+    w.submit(A('sess/laptop/focus', { field: 'title', start: i % 40, end: i % 40 }, w.seq));
+    if (i % 100 === 0) w.submit(A('w/rev/title', `Revenue v${i}`, w.seq));
+    if (i % 250 === 0) w.submit(A('user/ava/draft/ord/title', `draft ${i}`, w.seq));
+  }
+  w.submit(A('user/ava/draft/ord/title', null, w.seq)); // a cleared draft must stay cleared
+  const allOps = [...w.ops];
+  const docOps = allOps.filter((o) => o.path.startsWith('w/') || o.path.startsWith('doc/')).length;
+  const state = JSON.stringify([...w.state].sort());
+
+  const { before, after } = w.compact();
+  assert.ok(after < before / 3, `log shrank: ${before} → ${after} ops`);
+
+  const reloaded = new Workspace('t-compact', dir, 'sample');
+  assert.equal(JSON.stringify([...reloaded.state].sort()), state, 'reload gives the identical state');
+  assert.equal(reloaded.seq, w.seq, 'sequence numbers survive (gaps are fine)');
+  assert.equal(
+    reloaded.ops.filter((o) => o.path.startsWith('w/') || o.path.startsWith('doc/')).length,
+    docOps,
+    'document history is kept in full for time travel',
+  );
+
+  // A device that last synced at seq 120 catches up from the compacted log.
+  const replica = new Map<string, unknown>();
+  for (const o of allOps) if (o.seq <= 120 && o.applied) replica.set(o.path, o.value);
+  for (const o of reloaded.opsAfter(120)) if (o.applied) replica.set(o.path, o.value);
+  for (const [p, r] of reloaded.state) assert.deepEqual(replica.get(p), r.value, p);
+});
+
+test('idle workspaces are unloaded and their log is flushed first', async () => {
+  const { getWorkspace, unloadIdle } = await import('../server/sync.ts');
+  const id = `idle${Date.now()}`;
+  const w = getWorkspace(id);
+  w.submit(device('laptop')('doc/title', 'still here', w.seq));
+  assert.ok(unloadIdle(Date.now() + 60 * 60_000).includes(id));
+  assert.match(fs.readFileSync(w.file, 'utf8'), /still here/, 'buffered ops were written before unloading');
+  assert.equal(getWorkspace(id).state.get('doc/title')?.value, 'still here', 'it reloads from disk on next use');
+  fs.rmSync(w.file, { force: true });
 });

@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { Clock, isFromFuture } from '../shared/hlc.ts';
-import { INTERVAL_MS, fetchSource, previewSource } from './sources.ts';
+import { INTERVAL_MS, fetchCached, previewSource } from './sources.ts';
 import { LIMITS, isAllowedOrigin, parseClientMsg, rateLimiter } from './validate.ts';
 import { AuthStore, clientIp, readJsonBody, sendJson, sessionCookie, sessionId, type SignedIn } from './auth.ts';
 import {
@@ -37,6 +37,13 @@ import {
 const DRAFT = /^user\/([^/]+)\/draft\//;
 
 const REFRESH_COOLDOWN_MS = 10_000;
+
+/** Compact the log once this many ops have been appended since the last compaction. */
+export const COMPACT_EVERY = 2000;
+/** The most recent ops are never compacted (outbox replays are de-duplicated by op id). */
+const KEEP_RECENT = 500;
+/** Unload a workspace from memory after this long with nobody connected. */
+const IDLE_UNLOAD_MS = 10 * 60_000;
 
 const isConflict = (v: unknown): v is Conflict =>
   !!v && typeof v === 'object' && typeof (v as Conflict).id === 'string' && typeof (v as Conflict).path === 'string';
@@ -92,6 +99,16 @@ export class Workspace {
   private live = false;
   private fetching = new Set<string>();
   private lastTry = new Map<string, number>();
+  private _seq = 0;
+  /** Log lines waiting to be written: one write per event-loop turn, not one per op. */
+  private buffer: string[] = [];
+  private compactedAt = 0;
+  private compactQueued = false;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  /** Last time anyone used this workspace (for unloading idle ones). */
+  lastActive = Date.now();
+  /** Ops waiting to be broadcast at the end of this event-loop turn. */
+  outbound: ServerOp[] = [];
 
   constructor(id: string, dir = DATA_DIR, seed: 'live' | 'sample' = 'live') {
     this.id = id;
@@ -101,8 +118,9 @@ export class Workspace {
     this.load();
   }
 
+  /** The last sequence number assigned. Compaction leaves gaps, so this isn't ops.length. */
   get seq(): number {
-    return this.ops.length;
+    return this._seq;
   }
 
   private load(): void {
@@ -110,20 +128,75 @@ export class Workspace {
     this.state.clear();
     this.hist.clear();
     this.ids.clear();
+    this._seq = 0;
+    this.compactedAt = 0;
     if (fs.existsSync(this.file)) {
       for (const line of fs.readFileSync(this.file, 'utf8').split('\n')) {
         if (!line.trim()) continue;
         try {
-          this.index(JSON.parse(line) as ServerOp);
+          const op = JSON.parse(line) as ServerOp;
+          if (op.seq > this._seq && !this.ids.has(op.id)) this.index(op);
         } catch {
           /* skip a torn final line after a crash */
         }
       }
     }
     if (this.ops.length === 0) this.seed();
+    else if (this.ops.length > 2 * COMPACT_EVERY) this.compact();
+  }
+
+  /** Ops a device missed: everything after the last sequence number it saw. */
+  opsAfter(seq: number): ServerOp[] {
+    let lo = 0;
+    let hi = this.ops.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.ops[mid].seq <= seq) lo = mid + 1;
+      else hi = mid;
+    }
+    return this.ops.slice(lo);
+  }
+
+  /** Write any buffered log lines now (also called on shutdown and before unloading). */
+  flushSync(): void {
+    if (!this.buffer.length) return;
+    const data = this.buffer.join('');
+    this.buffer = [];
+    fs.appendFileSync(this.file, data);
+  }
+
+  /**
+   * Log compaction. Document history (doc/, w/) is kept in full, so time travel and merge bases
+   * still work. Everything else (UI sessions, drafts, presence timestamps, data refreshes,
+   * conflict records, permissions) keeps only its latest value per path, which is all any
+   * replica needs to reach the same state. The newest ops are left untouched.
+   */
+  compact(): { before: number; after: number } {
+    this.flushSync();
+    const before = this.ops.length;
+    const cutoff = this._seq - KEEP_RECENT;
+    const latest = new Map<string, number>();
+    this.ops.forEach((o, i) => o.applied && latest.set(o.path, i));
+    const kept = this.ops.filter((o, i) => o.seq > cutoff || layerOf(o.path) === 'doc' || latest.get(o.path) === i);
+    const tmp = `${this.file}.compact.tmp`;
+    fs.writeFileSync(tmp, kept.map((o) => JSON.stringify(o) + '\n').join(''));
+    fs.renameSync(tmp, this.file); // atomic: a crash leaves either the old log or the new one
+    this.ops = kept;
+    this.ids = new Set(kept.map((o) => o.id));
+    this.compactedAt = this._seq;
+    return { before, after: kept.length };
+  }
+
+  /** Stop background work and write everything to disk (before unloading or exiting). */
+  close(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.live = false;
+    this.flushSync();
   }
 
   reset(): void {
+    this.buffer = [];
     if (fs.existsSync(this.file)) fs.rmSync(this.file);
     this.load();
     this.lastTry.clear();
@@ -134,6 +207,7 @@ export class Workspace {
   private index(op: ServerOp): void {
     this.ops.push(op);
     this.ids.add(op.id);
+    if (op.seq > this._seq) this._seq = op.seq;
     this.clock.recv(op.rhlc ?? op.hlc);
     if (!op.applied) return;
     this.state.set(op.path, { value: op.value, hlc: op.rhlc ?? op.hlc, device: op.device, user: op.user, seq: op.seq });
@@ -145,9 +219,17 @@ export class Workspace {
   }
 
   private append(partial: Omit<ServerOp, 'seq' | 'at'>): ServerOp {
-    const op: ServerOp = { ...partial, seq: this.seq + 1, at: Date.now() };
+    const op: ServerOp = { ...partial, seq: this._seq + 1, at: Date.now() };
     this.index(op);
-    fs.appendFileSync(this.file, JSON.stringify(op) + '\n');
+    // Group commit: every op appended in this turn of the event loop goes to disk in one write.
+    if (this.buffer.push(JSON.stringify(op) + '\n') === 1) setImmediate(() => this.flushSync());
+    if (!this.compactQueued && this._seq - this.compactedAt >= COMPACT_EVERY) {
+      this.compactQueued = true; // after the current submit finishes, not in the middle of it
+      setImmediate(() => {
+        this.compactQueued = false;
+        this.compact();
+      });
+    }
     return op;
   }
 
@@ -230,6 +312,7 @@ export class Workspace {
     void this.poll();
     const t = setInterval(() => void this.poll(), 30_000);
     t.unref();
+    this.timer = t;
     G.__continuumTimers?.push(t);
   }
 
@@ -263,7 +346,7 @@ export class Workspace {
     this.lastTry.set(id, Date.now());
     let next: SourceData;
     try {
-      next = await fetchSource(cfg);
+      next = await fetchCached(cfg);
       if (prev && !prev.error && deepEqual(prev.points, next.points)) {
         this.fetching.delete(id);
         return prev; // nothing new: don't grow the log
@@ -560,7 +643,30 @@ export function getWorkspace(id: string): Workspace {
     workspaces.set(safe, w);
     if (process.env.CONTINUUM_NO_FETCH !== '1') w.startPolling();
   }
+  w.lastActive = Date.now();
   return w;
+}
+
+/** Unload workspaces nobody has used for a while: memory and polling scale with active use, not history. */
+export function unloadIdle(now = Date.now(), idleMs = IDLE_UNLOAD_MS): string[] {
+  const out: string[] = [];
+  for (const [id, w] of workspaces) {
+    if (w.clients.size > 0 || now - w.lastActive < idleMs) continue;
+    w.close();
+    workspaces.delete(id);
+    out.push(id);
+  }
+  return out;
+}
+{
+  const sweep = setInterval(() => unloadIdle(), 60_000);
+  sweep.unref();
+  G.__continuumTimers?.push(sweep);
+}
+
+/** Write every loaded workspace's buffered log lines (graceful shutdown). */
+export function flushAll(): void {
+  for (const w of workspaces.values()) w.flushSync();
 }
 
 function send(sock: WebSocket, msg: ServerMsg): void {
@@ -569,16 +675,33 @@ function send(sock: WebSocket, msg: ServerMsg): void {
 
 function broadcast(w: Workspace, msg: ServerMsg): void {
   if (msg.t === 'ops') {
-    for (const c of w.clients) {
-      if (!c.info) continue;
-      const user = c.info.user;
-      const ops = msg.ops.filter((o) => visibleTo(o.path, user));
-      if (ops.length) send(c.sock, { t: 'ops', ops });
-    }
+    // Coalesce: everything sequenced in this turn of the event loop goes out as one frame per client.
+    if (w.outbound.push(...msg.ops) === msg.ops.length) setImmediate(() => flushBroadcast(w));
     return;
   }
   const data = JSON.stringify(msg);
   for (const c of w.clients) if (c.info && c.sock.readyState === c.sock.OPEN) c.sock.send(data);
+}
+
+function flushBroadcast(w: Workspace): void {
+  const ops = w.outbound;
+  w.outbound = [];
+  if (!ops.length) return;
+  // Serialise once per audience: once for everyone, or once per person when private drafts are involved.
+  const hasPrivate = ops.some((o) => o.path.startsWith('user/'));
+  const frames = new Map<string, string | null>();
+  for (const c of w.clients) {
+    if (!c.info || c.sock.readyState !== c.sock.OPEN) continue;
+    const user = c.info.user;
+    const key = hasPrivate ? user : '*';
+    let frame = frames.get(key);
+    if (frame === undefined) {
+      const visible = hasPrivate ? ops.filter((o) => visibleTo(o.path, user)) : ops;
+      frame = visible.length ? JSON.stringify({ t: 'ops', ops: visible } satisfies ServerMsg) : null;
+      frames.set(key, frame);
+    }
+    if (frame) c.sock.send(frame);
+  }
 }
 
 function deny(sock: WebSocket, reason: DeniedReason, message: string): void {
@@ -638,7 +761,10 @@ export function attachSync(server: Server, opts: { auth?: AuthStore } = {}): voi
           if (deviceUser && deviceUser !== who.user)
             return deny(sock, 'device-taken', 'This device id belongs to another account.');
           const admitted = target.admit(who.user, (u) => auth.exists(u));
-          if (admitted.out.length) broadcast(target, { t: 'ops', ops: admitted.out });
+          if (admitted.out.length) {
+            broadcast(target, { t: 'ops', ops: admitted.out });
+            flushBroadcast(target); // now, before this device joins: its snapshot already includes these
+          }
           if (admitted.access === 'none')
             return deny(sock, 'no-access', 'You don’t have access to this workspace. Ask its owner to add you.');
           w = target;
@@ -658,7 +784,7 @@ export function attachSync(server: Server, opts: { auth?: AuthStore } = {}): voi
             const entries = [...w.state].filter(([p]) => visibleTo(p, who.user));
             send(sock, { t: 'snapshot', seq: w.seq, entries, logOps: w.seq });
           } else {
-            const missed = w.ops.slice(msg.lastSeq).filter((o) => visibleTo(o.path, who.user));
+            const missed = w.opsAfter(msg.lastSeq).filter((o) => visibleTo(o.path, who.user));
             for (let i = 0; i < missed.length; i += 500) send(sock, { t: 'ops', ops: missed.slice(i, i + 500) });
           }
           send(sock, { t: 'caughtUp', seq: w.seq });
@@ -697,6 +823,7 @@ export function attachSync(server: Server, opts: { auth?: AuthStore } = {}): voi
       sock.on('close', () => {
         if (!w) return;
         w.clients.delete(client);
+        w.lastActive = Date.now();
         broadcast(w, { t: 'presence', devices: w.presence() });
       });
     });

@@ -12,7 +12,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { attachSync, handleApi, serverConfig } from './sync.ts';
+import { attachSync, flushAll, handleApi, serverConfig } from './sync.ts';
 
 const PORT = Number(process.env.PORT ?? 8787);
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
@@ -105,6 +105,7 @@ server.listen(PORT, () => {
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     console.info(`${signal} received, shutting down`);
+    flushAll(); // buffered log lines reach disk before exit
     server.close(() => process.exit(0));
     server.closeAllConnections?.();
     setTimeout(() => process.exit(0), 5000).unref();
