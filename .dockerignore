@@ -9,3 +9,4 @@ bench
 tests
 *.log
 .DS_Store
+video

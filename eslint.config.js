@@ -6,7 +6,7 @@ import reactRefresh from 'eslint-plugin-react-refresh';
 import globals from 'globals';
 
 export default tseslint.config(
-  { ignores: ['dist', 'node_modules', 'data', 'presentation'] },
+  { ignores: ['dist', 'node_modules', 'data', 'presentation', 'video'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

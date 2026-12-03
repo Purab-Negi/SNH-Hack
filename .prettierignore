@@ -3,3 +3,7 @@ data
 presentation
 node_modules
 package-lock.json
+video/node_modules
+video/out
+video/public
+video/package-lock.json

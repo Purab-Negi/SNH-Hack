@@ -1,0 +1,29 @@
+{
+  "name": "continuum-video",
+  "private": true,
+  "type": "module",
+  "description": "Cinematic walkthrough of Continuum, rendered with Remotion (React).",
+  "scripts": {
+    "capture": "node scripts/capture.mjs",
+    "score": "python3 scripts/score.py",
+    "studio": "remotion studio src/index.ts",
+    "render": "npm run frames && npm run encode",
+    "frames": "remotion render src/index.ts Continuum out/frames --sequence --image-format=jpeg --jpeg-quality=94 --concurrency 6 --props='{\"audio\":false}'",
+    "encode": "sh scripts/encode.sh",
+    "render:remotion": "remotion render src/index.ts Continuum out/continuum-walkthrough.mp4 --codec h264 --crf 17",
+    "thumbnail": "remotion still src/index.ts Thumbnail out/thumbnail.png"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.548",
+    "@remotion/google-fonts": "^4.0.548",
+    "puppeteer-core": "^24.43.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "remotion": "^4.0.548",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "typescript": "5.9"
+  }
+}
