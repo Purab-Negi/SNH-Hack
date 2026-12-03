@@ -3,14 +3,19 @@ import {
   ArrowRightLeft,
   Cloud,
   CloudOff,
+  Compass,
+  FlaskConical,
   GitMerge,
   Laptop,
   Layers,
   Loader,
   Lock,
   Link2,
+  MoreHorizontal,
   Orbit,
   Redo2,
+  Smartphone,
+  Tablet,
   Undo2,
   Users,
   Wifi,
@@ -24,7 +29,16 @@ import { ConnectStage } from './components/ConnectStage.tsx';
 import { BuildStage } from './components/BuildStage.tsx';
 import { AccessPanel, ConflictCenter, Inspector } from './components/Panels.tsx';
 import { KIND_ICON } from './components/kindIcon.ts';
-import { adopt, applySession, handoffCandidate, installCapture, restoreView, timeAgo, type Candidate } from './handoff.ts';
+import {
+  adopt,
+  applySession,
+  handoffCandidate,
+  installCapture,
+  openDevice,
+  restoreView,
+  timeAgo,
+  type Candidate,
+} from './handoff.ts';
 import { labelForPath, openConflicts, unfinishedWork, type StageId } from './model/dash.ts';
 import type { Conflict } from '../shared/protocol.ts';
 import { gsap, reducedMotion } from './motion.ts';
@@ -33,6 +47,9 @@ import { syncScene } from './three/sceneHandle.ts';
 import { installHistory, peekRedo, peekUndo, redo, undo } from './sync/history.ts';
 import { AwayDigest, NoAccessScreen, RevokedScreen } from './components/Extras.tsx';
 import { SignIn } from './components/SignIn.tsx';
+import { Menu } from './components/Menu.tsx';
+import { Tour } from './components/Tour.tsx';
+import { tourWanted } from './features/tour.ts';
 import { consumeSharedView, describeView, shareLink } from './features/shareView.ts';
 import type { ServerOp } from '../shared/protocol.ts';
 
@@ -84,6 +101,7 @@ export function App() {
   );
   const [revokedBy, setRevokedBy] = useState<string | null>(engine.revoked);
   const [denied, setDenied] = useState(engine.denied);
+  const [tour, setTour] = useState(tourWanted);
   const booted = useRef(false);
   const ui = useRef<HTMLDivElement>(null);
   const bootEl = useRef<HTMLDivElement>(null);
@@ -91,7 +109,7 @@ export function App() {
 
   const toast = useCallback((t: Omit<Toast, 'id' | 'ms'>, ms = 7000) => {
     const id = ++toastSeq;
-    setToasts((xs) => [...xs.slice(-3), { ...t, id, ms }]);
+    setToasts((xs) => [...xs.slice(-2), { ...t, id, ms }]); // at most 3 on screen
     setTimeout(() => setToasts((xs) => xs.filter((x) => x.id !== id)), ms);
   }, []);
   const dismissToast = (id: number) => setToasts((xs) => xs.filter((x) => x.id !== id));
@@ -113,6 +131,17 @@ export function App() {
       } else if (c) {
         const prev = adopt(c.device);
         setTimeout(() => playTeleport(c.device, c.name), 900);
+        // The brief's scenario: the other device lost its connection. Say plainly what can't be here yet.
+        setTimeout(() => {
+          if (engine.status === 'online' && !engine.isOnline(c.device))
+            toast(
+              {
+                tone: 'warn',
+                text: `${c.name} is offline, so anything it changed after losing its connection isn't here yet. It will appear the moment ${c.name} reconnects.`,
+              },
+              12000,
+            );
+        }, 2500);
         toast(
           {
             tone: 'ok',
@@ -313,6 +342,7 @@ export function App() {
           onMap={() => setMap(true)}
           onUndo={() => doUndo()}
           onRedo={doRedo}
+          onTour={() => setTour(true)}
           onShare={() => {
             const link = shareLink();
             void navigator.clipboard?.writeText(link).then(
@@ -372,6 +402,7 @@ export function App() {
       {!map && panel === 'access' && <AccessPanel />}
 
       {map && <MapHud onClose={() => setMap(false)} />}
+      {bootDone && tour && !map && !revokedBy && !denied && <Tour onClose={() => setTour(false)} />}
       {revokedBy && <RevokedScreen by={revokedBy} />}
       {!revokedBy && denied && (denied.reason === 'no-access' || denied.reason === 'device-taken') && (
         <NoAccessScreen message={denied.message} />
@@ -570,11 +601,13 @@ function TopBar({
   onUndo,
   onRedo,
   onShare,
+  onTour,
 }: {
   onMap: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onShare: () => void;
+  onTour: () => void;
 }) {
   const e = useEngine();
   const conflicts = openConflicts(e).length;
@@ -666,32 +699,48 @@ function TopBar({
           <Redo2 size={15} />
         </button>
       </div>
-      <button className="btn sm" onClick={onShare} aria-label="Share view" title="Copy a link to this exact view">
+      <button className="btn sm wide-only" onClick={onShare} aria-label="Share view" title="Copy a link to this exact view">
         <Link2 size={14} />
-        <span className="hide-sm">Share view</span>
+        <span>Share view</span>
       </button>
-      <button className="btn sm" onClick={onMap} aria-label="Sync map" title="Live 3D sync map">
+      <button className="btn sm wide-only" onClick={onMap} aria-label="Sync map" title="Live 3D sync map">
         <Orbit size={14} />
-        <span className="hide-sm">Sync map</span>
+        <span>Sync map</span>
       </button>
-      <button
-        className={`btn sm ${e.netEnabled ? '' : 'warn'}`}
-        onClick={() => e.setNetwork(!e.netEnabled)}
-        aria-label={e.netEnabled ? 'Go offline' : 'Go online'}
-        title="Simulate losing / regaining connectivity on this device"
-      >
-        {e.netEnabled ? <Wifi size={14} /> : <WifiOff size={14} />}
-        <span className="hide-sm">{e.netEnabled ? 'Go offline' : 'Go online'}</span>
-      </button>
-      <button
-        className="btn sm"
-        aria-label="Crash tab"
-        onClick={() => e.crash()}
-        title="Kill this tab instantly. No save, no unload handlers."
-      >
-        <Zap size={14} />
-        <span className="hide-sm">Crash tab</span>
-      </button>
+      {/* Simulation controls live apart from the product's own buttons. */}
+      <Menu
+        label="Demo"
+        icon={<FlaskConical size={14} />}
+        className={e.netEnabled ? '' : 'warn'}
+        items={[
+          {
+            label: e.netEnabled ? 'Go offline' : 'Go online',
+            hint: 'Simulate losing or regaining the network on this device',
+            icon: e.netEnabled ? <WifiOff size={15} /> : <Wifi size={15} />,
+            onSelect: () => e.setNetwork(!e.netEnabled),
+          },
+          {
+            label: 'Open as tablet',
+            hint: 'A second device, signed in as you',
+            icon: <Tablet size={15} />,
+            onSelect: () => openDevice({ name: 'Tablet', kind: 'tablet' }),
+          },
+          {
+            label: 'Open as phone',
+            icon: <Smartphone size={15} />,
+            onSelect: () => openDevice({ name: 'Phone', kind: 'phone' }),
+          },
+          {
+            label: 'Crash this tab',
+            hint: 'No save, no unload handlers',
+            icon: <Zap size={15} />,
+            onSelect: () => e.crash(),
+            danger: true,
+          },
+          'divider',
+          { label: 'Show the 60-second tour', icon: <Compass size={15} />, onSelect: onTour },
+        ]}
+      />
       <button
         className={`btn sm ${panel === 'conflicts' ? 'on' : ''}`}
         onClick={() => toggle('conflicts')}
@@ -703,14 +752,26 @@ function TopBar({
         {conflicts > 0 && <span className="count">{conflicts}</span>}
       </button>
       <button
-        className={`btn sm ${panel === 'inspector' ? 'on' : ''}`}
+        className={`btn sm wide-only ${panel === 'inspector' ? 'on' : ''}`}
         onClick={() => toggle('inspector')}
         aria-label="Inspector"
         title="State inspector"
       >
         <Layers size={14} />
-        <span className="hide-sm">Inspector</span>
+        <span>Inspector</span>
       </button>
+      <Menu
+        label="More"
+        className="narrow-only"
+        showLabel={false}
+        icon={<MoreHorizontal size={15} />}
+        items={[
+          { label: 'Share this view', icon: <Link2 size={15} />, onSelect: onShare },
+          { label: 'Sync map', icon: <Orbit size={15} />, onSelect: onMap },
+          { label: 'State inspector', icon: <Layers size={15} />, onSelect: () => toggle('inspector') },
+          { label: 'Access & devices', icon: <Users size={15} />, onSelect: () => toggle('access') },
+        ]}
+      />
       <button
         className={`device-chip ${panel === 'access' ? 'on' : ''}`}
         onClick={() => toggle('access')}
