@@ -375,40 +375,42 @@ export function WidgetCard({
         ref={tilt.ref}
         className={`w-card ${selected ? 'selected' : ''} ${readOnly ? 'ro' : ''}`}
         onClick={onSelect}
-        role={onSelect ? 'button' : undefined}
-        tabIndex={onSelect ? 0 : undefined}
-        aria-pressed={onSelect ? !!selected : undefined}
-        aria-label={onSelect ? `${w.title} widget` : undefined}
-        onKeyDown={
-          onSelect
-            ? (ev) => {
-                if (ev.target === ev.currentTarget && (ev.key === 'Enter' || ev.key === ' ')) {
-                  ev.preventDefault();
-                  onSelect();
-                }
-              }
-            : undefined
-        }
         onPointerMove={readOnly ? undefined : tilt.onPointerMove}
         onPointerLeave={readOnly ? undefined : tilt.onPointerLeave}
         style={{ ['--wc' as string]: `var(--c-${w.color})` }}
       >
         <header className="w-head">
           <span className="w-dot" />
-          <h3 title={w.title}>{w.title}</h3>
+          <h3 title={w.title}>
+            {onSelect ? (
+              // The keyboard target is a real button (the card itself holds other buttons, so it can't be one).
+              <button
+                className="w-open"
+                aria-pressed={!!selected}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  onSelect();
+                }}
+              >
+                {w.title}
+              </button>
+            ) : (
+              w.title
+            )}
+          </h3>
           {peers}
           {!readOnly && onMove && (
             <div className="w-actions" onClick={(e) => e.stopPropagation()}>
-              <button className="icon-btn sm" aria-label="Move earlier" onClick={() => onMove(-1)}>
+              <button className="icon-btn sm" aria-label={`Move “${w.title}” earlier`} onClick={() => onMove(-1)}>
                 <ChevronLeft size={14} />
               </button>
-              <button className="icon-btn sm" aria-label="Move later" onClick={() => onMove(1)}>
+              <button className="icon-btn sm" aria-label={`Move “${w.title}” later`} onClick={() => onMove(1)}>
                 <ChevronRight size={14} />
               </button>
               {onDelete && (
                 <button
                   className="icon-btn sm danger"
-                  aria-label="Delete widget"
+                  aria-label={`Delete “${w.title}”`}
                   onClick={(e) => onDelete((e.currentTarget as HTMLElement).closest('.widget') as HTMLElement)}
                 >
                   <Trash2 size={13} />
