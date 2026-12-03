@@ -142,6 +142,16 @@ The first screen asks you to **create an account** (username + password). The fi
 
 Any URL takes `?ws=&device=&name=&kind=laptop|tablet|phone`, so one machine can act as several devices of the signed-in person. Each one gets its own isolated IndexedDB. The **Demo** menu in the top bar has one-click "Open as tablet / phone", plus Go offline and Crash this tab. First-time visitors get a 60-second guided tour of the brief's own scenario (also under **Demo**). To act as a second person, use a private window (or another browser) and create a second account.
 
+### Deploy
+
+The repo includes a `Dockerfile` and a Render Blueprint (`render.yaml`): one container serves the app, the sync WebSocket and the API. Accounts and workspace logs live in `/data`, so mount a persistent disk or volume there.
+
+```bash
+docker build -t continuum . && docker run -p 8787:8787 -v continuum-data:/data -e CONTINUUM_TRUST_PROXY=1 continuum
+```
+
+On Render: **New → Blueprint**, pick this repository, apply. It creates the web service with a 1 GB disk at `/data` and a health check on `/api/health`.
+
 ### Scripts
 
 | Script                            | What it does                                                                                                                                                                    |
@@ -165,6 +175,7 @@ Any URL takes `?ws=&device=&name=&kind=laptop|tablet|phone`, so one machine can 
 | `CONTINUUM_ALLOWED_ORIGINS` | same host | Extra origins allowed to open the sync WebSocket                                                                 |
 | `CONTINUUM_NO_FETCH`        | off       | Set to `1` to stop polling real data sources                                                                     |
 | `CONTINUUM_SECURE_COOKIES`  | auto      | Set to `1` to always mark the session cookie `Secure` (it already is behind HTTPS or `X-Forwarded-Proto: https`) |
+| `CONTINUUM_TRUST_PROXY`     | off       | Set to `1` behind a hosting proxy so rate limits see each visitor's address (`X-Forwarded-For`)                  |
 
 ### Project structure
 
