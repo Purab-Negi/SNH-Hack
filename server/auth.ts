@@ -241,7 +241,17 @@ export function sessionCookie(req: IncomingMessage, sid: string | null): string 
   return `${SESSION_COOKIE}=${sid ?? ''}; ${attrs.join('; ')}`;
 }
 
+/**
+ * The visitor's address, for rate limits. Behind a hosting proxy (Render, Fly, a load balancer)
+ * every request comes from the proxy, so with CONTINUUM_TRUST_PROXY=1 we use the address the proxy
+ * reports. Only enable it behind a proxy you control, since the header is otherwise client-supplied.
+ */
 export function clientIp(req: IncomingMessage): string {
+  if (process.env.CONTINUUM_TRUST_PROXY === '1') {
+    const fwd = req.headers['x-forwarded-for'];
+    const first = (Array.isArray(fwd) ? fwd[0] : fwd)?.split(',')[0]?.trim();
+    if (first) return first;
+  }
   return req.socket.remoteAddress ?? '';
 }
 
