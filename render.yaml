@@ -3,9 +3,14 @@ services:
   - type: web
     name: continuum
     runtime: docker
-    # A persistent disk needs a paid instance; on the free plan accounts and workspaces reset
-    # whenever the service restarts or sleeps. Change to `free` and delete `disk` to try it at no cost.
-    plan: starter
+    # Free plan: no persistent disk, so accounts and workspaces start fresh whenever the service
+    # restarts, redeploys or wakes from sleep (after 15 idle minutes). To keep data, switch to
+    # `plan: starter` and add:
+    #   disk:
+    #     name: continuum-data
+    #     mountPath: /data
+    #     sizeGB: 1
+    plan: free
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
@@ -13,7 +18,3 @@ services:
         value: /data
       - key: CONTINUUM_TRUST_PROXY
         value: '1'
-    disk:
-      name: continuum-data
-      mountPath: /data
-      sizeGB: 1

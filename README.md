@@ -150,7 +150,7 @@ The repo includes a `Dockerfile` and a Render Blueprint (`render.yaml`): one con
 docker build -t continuum . && docker run -p 8787:8787 -v continuum-data:/data -e CONTINUUM_TRUST_PROXY=1 continuum
 ```
 
-On Render: **New → Blueprint**, pick this repository, apply. It creates the web service with a 1 GB disk at `/data` and a health check on `/api/health`.
+On Render: **New → Blueprint**, pick this repository, apply. It creates a free web service with a health check on `/api/health`. The free plan has no persistent disk and sleeps after 15 idle minutes, so accounts and workspaces start fresh after a restart or wake-up; `render.yaml` shows the two lines to add for a paid plan with a disk at `/data`.
 
 ### Scripts
 
