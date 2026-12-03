@@ -247,14 +247,21 @@ export async function fetchSource(cfg: Pick<SourceConfig, 'kind' | 'params'>): P
   return { ...r, fetchedAt: Date.now() };
 }
 
-/** Short-lived cache so live previews in the wizard don't hammer public APIs. */
-const previewCache = new Map<string, { at: number; data: SourceData }>();
-export async function previewSource(cfg: Pick<SourceConfig, 'kind' | 'params'>): Promise<SourceData> {
+/**
+ * Shared, short-lived cache in front of every upstream API. Previews in the wizard and the
+ * pollers of every workspace that uses the same source share one request (and concurrent
+ * callers share the same in-flight request), so cost scales with distinct sources, not workspaces.
+ */
+const cache = new Map<string, { at: number; data: Promise<SourceData> }>();
+export function fetchCached(cfg: Pick<SourceConfig, 'kind' | 'params'>, maxAgeMs = 60_000): Promise<SourceData> {
   const key = JSON.stringify([cfg.kind, cfg.params]);
-  const hit = previewCache.get(key);
-  if (hit && Date.now() - hit.at < 60_000) return hit.data;
-  const data = await fetchSource(cfg);
-  previewCache.set(key, { at: Date.now(), data });
-  if (previewCache.size > 200) previewCache.delete(previewCache.keys().next().value!);
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < maxAgeMs) return hit.data;
+  const data = fetchSource(cfg);
+  cache.set(key, { at: Date.now(), data });
+  data.catch(() => cache.delete(key)); // never cache a failure
+  if (cache.size > 500) cache.delete(cache.keys().next().value!);
   return data;
 }
+
+export const previewSource = (cfg: Pick<SourceConfig, 'kind' | 'params'>) => fetchCached(cfg);
