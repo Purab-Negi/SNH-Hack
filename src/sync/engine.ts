@@ -235,7 +235,8 @@ export class Engine {
   /** Mark this device as the most recently active one for its user. */
   touch(commit = true): void {
     const now = Date.now();
-    if (commit || now - this.lastActivity > 1000) {
+    // Throttled: it's a hint for "which device were you on last", not worth a log entry per keystroke.
+    if (commit || now - this.lastActivity > 10_000) {
       this.lastActivity = now;
       this.write(this.sp('at'), now);
       if (commit) this.afterLocal();

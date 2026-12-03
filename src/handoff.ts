@@ -112,7 +112,7 @@ function captureAnchor(): void {
         return;
       }
     }
-  }, 250);
+  }, 500); // after scrolling settles: one op per scroll, not per frame
 }
 
 let captureInstalled = false;
