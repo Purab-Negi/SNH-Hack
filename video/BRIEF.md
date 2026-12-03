@@ -107,6 +107,9 @@ npm run dev                      # in the repo root (live data on)
 cd video && npm install
 npm run capture                  # real footage → public/shots
 npm run score                    # soundtrack → public/score.wav
+npm run tts:setup                # once: Kokoro TTS (open-weight, ~340 MB, runs locally)
+npm run voice                    # narration (voice af_heart) → public/voice.wav, each line on its cue
+npm run mix                      # voice over score, music ducks under speech, -16 LUFS → public/mix.wav
 npm run render                   # frames → out/frames, then ffmpeg → out/continuum-walkthrough.mp4
 # (on macOS 15+ you can use `npm run render:remotion` to encode inside Remotion)
 ```

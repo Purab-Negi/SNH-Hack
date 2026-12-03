@@ -2,3 +2,6 @@ node_modules
 out
 public/shots
 public/score.wav
+.tts
+public/voice.wav
+public/mix.wav
